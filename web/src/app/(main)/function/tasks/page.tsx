@@ -3141,7 +3141,7 @@ function CategoryManagementSheet({
                   <PlusIcon data-icon="inline-start" />
                   {t("New category")}
                 </Button>
-                <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
+                <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:min-h-0 lg:flex-1">
                   <div className="flex flex-col gap-1 pr-2">
                     <CategoryDropTarget
                       value="uncategorized"
