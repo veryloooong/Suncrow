@@ -148,6 +148,17 @@ type findingInsert struct {
 	counterevidence, confidenceRationale         string
 	assetRefIDs                                  []int64
 	assetRefSource                               string
+	duplicateOf                                  int64
+	forceRegister                                bool
+}
+
+// FindingFingerprint is the single identity function used by agent-side
+// duplicate suggestions, the transactional writer, and historical repair.
+// Returning an empty string means the evidence is not anchored well enough for
+// automatic deduplication; the finding is still recorded as an independent row.
+func FindingFingerprint(in RecordFindingInput) string {
+	return findingFingerprint(in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence,
+		in.AssetIDs, in.TaskID, in.AssetRefIDs...)
 }
 
 // insertFindingRow records one finding. The first observation of an identity
@@ -170,20 +181,35 @@ func insertFindingRow(q findingQuerier, in findingInsert) (id int64, duplicateOf
 	}
 	rawAssets, _ := json.Marshal(assetIDs)
 	in.assetIDsJSON = string(rawAssets)
-	fingerprint := findingFingerprint(in.vulnclass, in.name, in.severity, in.summary, in.evidence, assetIDs, taskID, in.assetRefIDs...)
+	identityInput := RecordFindingInput{
+		TaskID: taskID, VulnClass: in.vulnclass, Name: in.name, Severity: in.severity,
+		Summary: in.summary, Evidence: in.evidence, AssetIDs: assetIDs, AssetRefIDs: in.assetRefIDs,
+	}
+	fingerprint := FindingFingerprint(identityInput)
 	key := fingerprint
-	if len(assetIDs) == 0 && len(in.assetRefIDs) == 0 && taskID == 0 {
-		// Without an asset or task there is no safe identity to merge on.
+	if in.forceRegister {
 		key = ""
+	}
+	if in.duplicateOf > 0 && !in.forceRegister {
+		canonicalID, status, err := findingCanonicalTarget(q, in.duplicateOf)
+		if err != nil {
+			return 0, 0, err
+		}
+		if canonicalID > 0 && !dismissesFindingDedup(status) {
+			return insertFindingDuplicateRow(q, in, taskID, nodeID, fingerprint, canonicalID)
+		}
+		// A triage/fingerprint suggestion can go stale between lookup and commit.
+		// Preserve the observation and let the database identity decide instead.
+		in.duplicateOf = 0
 	}
 	if key == "" {
 		err = q.QueryRow(`
 INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker,
-                     asset_ids, counterevidence, confidence_rationale, fingerprint, dedup_key)
-VALUES(NULLIF($1,0), NULLIF($2,0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '')
+                     asset_ids, counterevidence, confidence_rationale, fingerprint, dedup_key, dedup_bypass)
+VALUES(NULLIF($1,0), NULLIF($2,0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '', $13)
 RETURNING id`,
 			taskID, nodeID, in.vulnclass, in.name, in.severity, in.summary, in.evidence, in.worker,
-			in.assetIDsJSON, in.counterevidence, in.confidenceRationale, fingerprint).Scan(&id)
+			in.assetIDsJSON, in.counterevidence, in.confidenceRationale, fingerprint, in.forceRegister).Scan(&id)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -192,34 +218,66 @@ RETURNING id`,
 		}
 		return id, 0, nil
 	}
-
+	if _, err := q.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, key); err != nil {
+		return 0, 0, err
+	}
 	// ON CONFLICT on the partial unique index makes this race-safe even inside
 	// a caller's transaction: a concurrent canonical insert returns no row
 	// instead of aborting the transaction with a unique violation.
-	err = q.QueryRow(`
+	for attempt := 0; attempt < 3; attempt++ {
+		err = q.QueryRow(`
 INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker,
-                     asset_ids, counterevidence, confidence_rationale, fingerprint, dedup_key)
-VALUES(NULLIF($1,0), NULLIF($2,0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                     asset_ids, counterevidence, confidence_rationale, fingerprint, dedup_key, dedup_bypass)
+VALUES(NULLIF($1,0), NULLIF($2,0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false)
 ON CONFLICT (dedup_key) WHERE dedup_key <> '' DO NOTHING
 RETURNING id`,
-		taskID, nodeID, in.vulnclass, in.name, in.severity, in.summary, in.evidence, in.worker,
-		in.assetIDsJSON, in.counterevidence, in.confidenceRationale, fingerprint, key).Scan(&id)
-	if err == nil {
-		if err := insertFindingAssetRefs(q, id, in.assetRefIDs, in.assetRefSource); err != nil {
+			taskID, nodeID, in.vulnclass, in.name, in.severity, in.summary, in.evidence, in.worker,
+			in.assetIDsJSON, in.counterevidence, in.confidenceRationale, fingerprint, key).Scan(&id)
+		if err == nil {
+			if err := insertFindingAssetRefs(q, id, in.assetRefIDs, in.assetRefSource); err != nil {
+				return 0, 0, err
+			}
+			return id, 0, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
 			return 0, 0, err
 		}
-		return id, 0, nil
+		var canonicalStatus string
+		err := q.QueryRow(`SELECT id, COALESCE(status,'pending') FROM findings WHERE dedup_key=$1 FOR UPDATE`, key).Scan(&duplicateOf, &canonicalStatus)
+		if errors.Is(err, sql.ErrNoRows) {
+			// The conflicting row may have been deleted between the insert and
+			// lookup. Retry the reservation against the now-current table state.
+			continue
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		if dismissesFindingDedup(canonicalStatus) {
+			if err := releaseFindingDedupKey(q, duplicateOf, key); err != nil {
+				return 0, 0, err
+			}
+			continue
+		}
+		return insertFindingDuplicateRow(q, in, taskID, nodeID, fingerprint, duplicateOf)
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, err
+	return 0, 0, fmt.Errorf("could not reserve finding identity after concurrent changes")
+}
+
+func dismissesFindingDedup(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case FindingFalsePositive, FindingIgnored, FindingDuplicate:
+		return true
+	default:
+		return false
 	}
-	if err := q.QueryRow(`SELECT id FROM findings WHERE dedup_key=$1`, key).Scan(&duplicateOf); err != nil {
-		return 0, 0, err
-	}
-	err = q.QueryRow(`
+}
+
+func insertFindingDuplicateRow(q findingQuerier, in findingInsert, taskID, nodeID int64, fingerprint string, duplicateOf int64) (int64, int64, error) {
+	var id int64
+	err := q.QueryRow(`
 INSERT INTO findings(task_id, node_id, vulnclass, name, severity, summary, evidence, worker,
-                     asset_ids, counterevidence, confidence_rationale, fingerprint, dedup_key, duplicate_of)
-VALUES(NULLIF($1,0), NULLIF($2,0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '', $13)
+                     asset_ids, counterevidence, confidence_rationale, fingerprint, dedup_key, duplicate_of, dedup_bypass)
+VALUES(NULLIF($1,0), NULLIF($2,0), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '', $13, false)
 RETURNING id`,
 		taskID, nodeID, in.vulnclass, in.name, in.severity, in.summary, in.evidence, in.worker,
 		in.assetIDsJSON, in.counterevidence, in.confidenceRationale, fingerprint, duplicateOf).Scan(&id)
@@ -229,26 +287,122 @@ RETURNING id`,
 	if err := insertFindingAssetRefs(q, id, in.assetRefIDs, in.assetRefSource); err != nil {
 		return 0, 0, err
 	}
-	return id, duplicateOf, err
+	return id, duplicateOf, nil
+}
+
+func findingCanonicalTarget(q findingQuerier, findingID int64) (int64, string, error) {
+	var id int64
+	var status string
+	err := q.QueryRow(`
+WITH RECURSIVE chain(id, duplicate_of, status, depth) AS (
+    SELECT id, duplicate_of, COALESCE(status,'pending'), 0 FROM findings WHERE id=$1
+    UNION ALL
+    SELECT f.id, f.duplicate_of, COALESCE(f.status,'pending'), c.depth+1
+    FROM findings f JOIN chain c ON f.id=c.duplicate_of WHERE c.depth < 32
+)
+SELECT id, status FROM chain WHERE duplicate_of IS NULL ORDER BY depth DESC LIMIT 1`, findingID).Scan(&id, &status)
+	if err == sql.ErrNoRows {
+		return 0, "", nil
+	}
+	return id, status, err
+}
+
+// releaseFindingDedupKey frees a dismissed canonical identity and promotes an
+// active observation, if one exists, so future reports cannot be hidden under a
+// false-positive/ignored/duplicate row.
+func releaseFindingDedupKey(q findingQuerier, canonicalID int64, key string) error {
+	if _, err := q.Exec(`UPDATE findings SET dedup_key='' WHERE id=$1 AND dedup_key=$2`, canonicalID, key); err != nil {
+		return err
+	}
+	var promoted int64
+	err := q.QueryRow(`SELECT id FROM findings WHERE duplicate_of=$1 AND status NOT IN ('false_positive','ignored','duplicate') ORDER BY created_at, id LIMIT 1 FOR UPDATE`, canonicalID).Scan(&promoted)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := q.Exec(`UPDATE findings SET duplicate_of=NULL, dedup_key=$1 WHERE id=$2`, key, promoted); err != nil {
+		return err
+	}
+	return reparentFindingDescendants(q, canonicalID, promoted)
+}
+
+func reparentFindingDescendants(q findingQuerier, oldRootID, newRootID int64) error {
+	_, err := q.Exec(`WITH RECURSIVE descendants(id) AS (
+    SELECT id FROM findings WHERE duplicate_of=$1
+    UNION
+    SELECT f.id FROM findings f JOIN descendants d ON f.duplicate_of=d.id
+)
+UPDATE findings SET duplicate_of=$2
+WHERE id IN (SELECT id FROM descendants) AND id<>$2`, oldRootID, newRootID)
+	return err
+}
+
+// restoreFindingDedupKey puts a reactivated canonical finding back into the
+// identity pool. If another active canonical was registered while this row was
+// dismissed, this observation is linked to that canonical instead.
+func restoreFindingDedupKey(q findingQuerier, findingID int64, key string) (int64, error) {
+	if key == "" {
+		return 0, nil
+	}
+	if _, err := q.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, key); err != nil {
+		return 0, err
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		var canonicalID int64
+		var status string
+		err := q.QueryRow(`SELECT id, COALESCE(status,'pending') FROM findings
+WHERE dedup_key=$1 AND id<>$2 FOR UPDATE`, key, findingID).Scan(&canonicalID, &status)
+		if err == sql.ErrNoRows {
+			_, err = q.Exec(`UPDATE findings SET dedup_key=$1 WHERE id=$2 AND duplicate_of IS NULL`, key, findingID)
+			return 0, err
+		}
+		if err != nil {
+			return 0, err
+		}
+		if dismissesFindingDedup(status) {
+			if err := releaseFindingDedupKey(q, canonicalID, key); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if _, err := q.Exec(`UPDATE findings SET dedup_key='', duplicate_of=$1 WHERE id=$2 AND duplicate_of IS NULL`, canonicalID, findingID); err != nil {
+			return 0, err
+		}
+		if err := reparentFindingDescendants(q, findingID, canonicalID); err != nil {
+			return 0, err
+		}
+		return canonicalID, nil
+	}
+	return 0, fmt.Errorf("could not restore finding identity after concurrent changes")
 }
 
 // findingFingerprint is the cross-task identity of an agent finding. It is
-// deliberately versioned (fp2) so a changed policy never silently rewrites
-// existing rows; only new findings use the new rule. Severity is not part of
+// deliberately versioned (fp3) so a changed policy never silently rewrites
+// existing rows; the one-time repair recomputes existing rows under this rule. Severity is not part of
 // identity: re-rating the same issue must not create a second finding. The
 // anchored assets, normalized vulnerability class/name and the evidence's
 // host+path (plus query *names*, never values) identify the observation.
 // Findings with no asset anchor include the task id: without an owner there is
 // no safe cross-task merge.
 func findingFingerprint(vulnclass, name, severity, summary, evidence string, assetIDs []int64, taskID int64, assetRefIDs ...int64) string {
+	class := canonicalFindingClass(vulnclass)
+	if class == "" || (taskID <= 0 && len(assetIDs) == 0 && len(assetRefIDs) == 0) {
+		return ""
+	}
+	subject := findingEvidenceSubject(evidence, summary)
+	parameters := findingEvidenceParameters(evidence, summary)
+	if subject == "" && parameters == "" {
+		return ""
+	}
 	ids := append([]int64(nil), assetIDs...)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	refs := append([]int64(nil), assetRefIDs...)
 	sort.Slice(refs, func(i, j int) bool { return refs[i] < refs[j] })
 	parts := []string{
-		"fp2",
-		canonicalFindingClass(vulnclass),
-		canonicalFindingName(name),
+		"fp3",
+		class,
 	}
 	seen := map[int64]bool{}
 	assetCount := 0
@@ -273,10 +427,10 @@ func findingFingerprint(vulnclass, name, severity, summary, evidence string, ass
 	if assetCount == 0 && refCount == 0 {
 		parts = append(parts, "task:"+strconv.FormatInt(taskID, 10))
 	}
-	parts = append(parts, "subject:"+findingEvidenceSubject(evidence, summary))
-	parts = append(parts, "params:"+findingEvidenceParameters(evidence))
+	parts = append(parts, "subject:"+subject)
+	parts = append(parts, "params:"+parameters)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x1f")))
-	return hex.EncodeToString(sum[:])
+	return "fp3:" + hex.EncodeToString(sum[:])
 }
 
 func normalizeFindingToken(raw string) string {
@@ -347,66 +501,87 @@ func canonicalFindingText(raw string) string {
 }
 
 // findingEvidenceSubject pulls the most stable location out of a proof blob.
-// The first HTTP(S) URL is reduced to host+path so per-parameter query strings
-// do not create new identities. When no URL is present the proof itself (or
-// the summary as a fallback) is normalized and truncated.
+// HTTP(S) URLs are reduced to host+path, and method/path evidence is reduced to
+// a normalized route. Free text alone is not enough to create an identity.
 func findingEvidenceSubject(evidence, summary string) string {
-	lower := strings.ToLower(evidence)
-	for _, prefix := range []string{"https://", "http://"} {
-		idx := strings.Index(lower, prefix)
-		if idx < 0 {
-			continue
-		}
-		raw := evidence[idx:]
-		if end := strings.IndexAny(raw, " \t\r\n\"'<>`"); end >= 0 {
-			raw = raw[:end]
-		}
-		if u, err := url.Parse(raw); err == nil && u.Host != "" {
-			path := strings.TrimSuffix(u.EscapedPath(), "/")
-			if path == "" {
-				path = "/"
+	for _, source := range []string{evidence, summary} {
+		lower := strings.ToLower(source)
+		for _, prefix := range []string{"https://", "http://"} {
+			idx := strings.Index(lower, prefix)
+			if idx < 0 {
+				continue
 			}
-			return strings.ToLower(u.Hostname()) + strings.ToLower(path)
+			raw := source[idx:]
+			if end := strings.IndexAny(raw, " \t\r\n\"'<>`"); end >= 0 {
+				raw = raw[:end]
+			}
+			if u, err := url.Parse(raw); err == nil && u.Host != "" {
+				path := strings.ToLower(u.EscapedPath())
+				for strings.Contains(path, "//") {
+					path = strings.ReplaceAll(path, "//", "/")
+				}
+				path = strings.TrimSuffix(path, "/")
+				if path == "" {
+					path = "/"
+				}
+				host := strings.ToLower(strings.TrimSuffix(u.Host, "."))
+				return host + path
+			}
+		}
+		for _, method := range []string{"get", "post", "put", "patch", "delete", "head", "options"} {
+			marker := method + " "
+			idx := strings.Index(lower, marker)
+			if idx < 0 {
+				continue
+			}
+			raw := strings.TrimSpace(source[idx+len(marker):])
+			if end := strings.IndexAny(raw, " \t\r\n\"'<>`"); end >= 0 {
+				raw = raw[:end]
+			}
+			u, err := url.ParseRequestURI(raw)
+			if err != nil || !strings.HasPrefix(u.Path, "/") || u.Path == "/" {
+				continue
+			}
+			path := strings.ToLower(u.EscapedPath())
+			for strings.Contains(path, "//") {
+				path = strings.ReplaceAll(path, "//", "/")
+			}
+			return "path:" + strings.TrimSuffix(path, "/")
 		}
 	}
-	subject := normalizeFindingToken(summary)
-	if subject == "" {
-		subject = normalizeFindingToken(evidence)
-	}
-	if len(subject) > 240 {
-		subject = subject[:240]
-	}
-	return subject
+	return ""
 }
 
 // findingEvidenceParameters returns the sorted query parameter names from the
 // first URL in the evidence. Values are intentionally excluded: a new payload
 // is a new observation, not a new vulnerability.
-func findingEvidenceParameters(evidence string) string {
-	lower := strings.ToLower(evidence)
-	for _, prefix := range []string{"https://", "http://"} {
-		idx := strings.Index(lower, prefix)
-		if idx < 0 {
-			continue
+func findingEvidenceParameters(evidence, summary string) string {
+	for _, source := range []string{evidence, summary} {
+		lower := strings.ToLower(source)
+		for _, prefix := range []string{"https://", "http://"} {
+			idx := strings.Index(lower, prefix)
+			if idx < 0 {
+				continue
+			}
+			raw := source[idx:]
+			if end := strings.IndexAny(raw, " \t\r\n\"'<>`"); end >= 0 {
+				raw = raw[:end]
+			}
+			u, err := url.Parse(raw)
+			if err != nil || u.RawQuery == "" {
+				continue
+			}
+			values, err := url.ParseQuery(u.RawQuery)
+			if err != nil {
+				continue
+			}
+			names := make([]string, 0, len(values))
+			for name := range values {
+				names = append(names, strings.ToLower(name))
+			}
+			sort.Strings(names)
+			return strings.Join(names, "&")
 		}
-		raw := evidence[idx:]
-		if end := strings.IndexAny(raw, " \t\r\n\"'<>`"); end >= 0 {
-			raw = raw[:end]
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.RawQuery == "" {
-			return ""
-		}
-		values, err := url.ParseQuery(u.RawQuery)
-		if err != nil {
-			return ""
-		}
-		names := make([]string, 0, len(values))
-		for name := range values {
-			names = append(names, strings.ToLower(name))
-		}
-		sort.Strings(names)
-		return strings.Join(names, "&")
 	}
 	return ""
 }
@@ -1136,6 +1311,9 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 			}
 			return err
 		}
+		if err := rehomeFindingDedupRootsTx(context.Background(), tx, []int64{id}); err != nil {
+			return err
+		}
 		var nodeID sql.NullInt64
 		if err := tx.QueryRow(`DELETE FROM findings WHERE id=$1 RETURNING node_id`, id).Scan(&nodeID); err != nil {
 			return err
@@ -1155,11 +1333,46 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 // exploration finding nodes are cascade-deleted separately when the task's
 // exploration subgraph is dropped. Returns rows deleted.
 func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
-	res, err := d.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID)
+	tx, err := d.Begin()
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id FROM findings WHERE task_id=$1 ORDER BY id`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rehomeFindingDedupRootsTx(context.Background(), tx, ids); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // SetFindingStatus updates one finding's triage state and mirrors it onto the
@@ -1179,18 +1392,68 @@ func (d *DB) SetFindingStatus(id int64, status string) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	var nodeID sql.NullInt64
-	err = tx.QueryRowContext(ctx, `UPDATE findings SET status=$1 WHERE id=$2 RETURNING node_id`, status, id).Scan(&nodeID)
+	var identityLockKey string
+	var identityBypass bool
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(dedup_key,''), COALESCE(fingerprint,'')), dedup_bypass
+FROM findings WHERE id=$1`, id).Scan(&identityLockKey, &identityBypass)
 	if err == sql.ErrNoRows {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
+	if identityLockKey != "" && !identityBypass {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, identityLockKey); err != nil {
+			return 0, err
+		}
+	}
+	var nodeID sql.NullInt64
+	var dedupKey, fingerprint string
+	var duplicateOf sql.NullInt64
+	var dedupBypass bool
+	err = tx.QueryRowContext(ctx, `UPDATE findings SET status=$1 WHERE id=$2
+RETURNING node_id, dedup_key, COALESCE(fingerprint,''), duplicate_of, dedup_bypass`, status, id).
+		Scan(&nodeID, &dedupKey, &fingerprint, &duplicateOf, &dedupBypass)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if dedupKey != "" && dismissesFindingDedup(status) {
+		if err := releaseFindingDedupKey(tx, id, dedupKey); err != nil {
+			return 0, err
+		}
+	}
+	if dedupKey == "" && !duplicateOf.Valid && !dedupBypass && !dismissesFindingDedup(status) && fingerprint != "" {
+		canonicalID, err := restoreFindingDedupKey(tx, id, fingerprint)
+		if err != nil {
+			return 0, err
+		}
+		if canonicalID > 0 {
+			duplicateOf = sql.NullInt64{Int64: canonicalID, Valid: true}
+		}
+	}
 	if nodeID.Valid {
 		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
 			SET payload = jsonb_set(payload, '{status}', to_jsonb($1::text))
 			WHERE id = $2`, status, nodeID.Int64); err != nil {
+			return 0, err
+		}
+		if duplicateOf.Valid {
+			var canonicalNodeID sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT node_id FROM findings WHERE id=$1`, duplicateOf.Int64).Scan(&canonicalNodeID); err != nil {
+				return 0, err
+			}
+			patch := map[string]any{"duplicate_of": duplicateOf.Int64}
+			if canonicalNodeID.Valid {
+				patch["duplicate_of_node_id"] = canonicalNodeID.Int64
+			}
+			patchJSON, _ := json.Marshal(patch)
+			if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=payload || $1::jsonb WHERE id=$2`, string(patchJSON), nodeID.Int64); err != nil {
+				return 0, err
+			}
+		} else if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=payload-'duplicate_of'-'duplicate_of_node_id' WHERE id=$1`, nodeID.Int64); err != nil {
 			return 0, err
 		}
 		if FindingStatusInvalidatesGoal(status) {
@@ -1341,10 +1604,11 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 type FindingMeta struct {
 	TrafficCount int
 
-	ID        int64
-	Status    string
-	AssetIDs  []int64
-	AssetRefs []AssetRefSummary
+	ID          int64
+	Status      string
+	DuplicateOf *int64
+	AssetIDs    []int64
+	AssetRefs   []AssetRefSummary
 }
 
 // FindingQuality is the report-only view of one standalone row: the triage meta
@@ -1390,7 +1654,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, duplicate_of
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1401,8 +1665,13 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		var duplicateOf sql.NullInt64
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &duplicateOf); err != nil {
 			return out, err
+		}
+		if duplicateOf.Valid {
+			id := duplicateOf.Int64
+			m.DuplicateOf = &id
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)
 		out[nid] = m
@@ -1446,7 +1715,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, duplicate_of,
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
@@ -1459,10 +1728,15 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var nid int64
 		var q FindingQuality
 		var aidsJSON string
-		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
+		var duplicateOf sql.NullInt64
+		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &duplicateOf,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err
+		}
+		if duplicateOf.Valid {
+			id := duplicateOf.Int64
+			q.DuplicateOf = &id
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &q.AssetIDs)
 		out[nid] = q

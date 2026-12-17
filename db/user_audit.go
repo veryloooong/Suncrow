@@ -152,3 +152,16 @@ WHERE action LIKE 'auth.%'
 	}
 	return out, nil
 }
+
+// PruneUserAudit removes authentication and account-lifecycle audit rows older
+// than before. Non-user audit families (tasks, companies, runners, access,
+// proxy, ...) share audit_events and are deliberately untouched.
+func (d *DB) PruneUserAudit(before time.Time) (int64, error) {
+	res, err := d.Exec(`DELETE FROM audit_events
+WHERE occurred_at < $1
+  AND (action LIKE 'auth.%' OR action LIKE 'user.%')`, before)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

@@ -48,6 +48,11 @@ import type {
   AssetPlaneSourceDetail,
   AssetPlaneSourceInput,
   AssetPlaneSourceRun,
+  AssetPriorityBusinessImpact,
+  AssetPriorityBusinessImpactHistoryEntry,
+  AssetPriorityDecision,
+  AssetPriorityEntry,
+  AssetPriorityHistoryEntry,
   AssetProvenance,
   AssetQualityReport,
   AssetScanHistoryItem,
@@ -66,12 +71,16 @@ import type {
   BatchControlItem,
   BuiltinScanContent,
   C2Listener,
+  C2ListenerInput,
+  C2Payload,
+  C2PayloadInput,
   C2Provider,
   C2ProviderInput,
   C2SyncSummary,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
+  ChatBridgeUserLink,
   CommandRecord,
   Company,
   CompanyAuthorization,
@@ -193,6 +202,7 @@ import type {
   TaskAssetScopeMutation,
   TaskBudgetStatus,
   TaskCategory,
+  TaskCategoryMode,
   TaskConstraint,
   TaskCredential,
   TaskCredentialInput,
@@ -292,6 +302,71 @@ async function httpMultipart<T>(path: string, body: FormData): Promise<T> {
   }
   if (r.status === 204) return undefined as T;
   return r.json();
+}
+
+type AdminAuditFilter = {
+  scope?: string;
+  query?: string;
+  action?: string;
+  actor?: string;
+  target?: string;
+  before?: string;
+  cursor?: number;
+  limit?: number;
+};
+
+type AdminAuthAuditFilter = {
+  query?: string;
+  ip?: string;
+  result?: string;
+  since?: string;
+  before?: string;
+  cursor?: number;
+  limit?: number;
+};
+
+function auditFilterQuery(filter: AdminAuditFilter | AdminAuthAuditFilter): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(filter)) {
+    if (v !== undefined && v !== "" && v !== 0) p.set(k, String(v));
+  }
+  const suffix = p.toString();
+  return suffix ? `?${suffix}` : "";
+}
+
+async function downloadAuditExport(
+  path: string,
+  filter: AdminAuditFilter | AdminAuthAuditFilter,
+  fallbackName: string,
+): Promise<{ exported: number; truncated: boolean }> {
+  if (MOCK) throw new Error(t("Audit export is not available in mock mode"));
+  const r = await apiFetch(`${path}${auditFilterQuery(filter)}`);
+  if (!r.ok) {
+    let msg = String(r.status);
+    try {
+      const payload = (await r.json()) as { error?: unknown };
+      if (typeof payload.error === "string" && payload.error.trim()) msg = payload.error.trim();
+    } catch {
+      // Keep the status fallback when the server did not return JSON.
+    }
+    throw new ApiError(t("Export failed: {error}", { error: msg }), r.status);
+  }
+  const blob = await r.blob();
+  const disposition = r.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^"]+)"?/);
+  const filename = match?.[1] ?? fallbackName;
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectUrl);
+  return {
+    exported: Number(r.headers.get("X-SUNCROW-Audit-Exported") ?? "0") || 0,
+    truncated: r.headers.get("X-SUNCROW-Audit-Truncated") === "true",
+  };
 }
 
 function fileAsDataURL(file: File): Promise<string> {
@@ -537,52 +612,23 @@ export const api = {
   adminLinkUserIdentity: (id: number, input: { provider_id: string; subject: string }) =>
     post<{ identities: UserIdentity[] }>(`/admin/users/${id}/identities`, input).then((r) => arr(r.identities)),
   adminUnlinkUserIdentity: (id: number, identityId: number) => del<void>(`/admin/users/${id}/identities/${identityId}`),
-  adminAudit: (
-    filter: {
-      scope?: string;
-      query?: string;
-      action?: string;
-      actor?: string;
-      target?: string;
-      before?: string;
-      cursor?: number;
-      limit?: number;
-    } = {},
-  ) => {
-    const p = new URLSearchParams();
-    for (const [k, v] of Object.entries(filter)) {
-      if (v !== undefined && v !== "" && v !== 0) p.set(k, String(v));
-    }
-    const suffix = p.toString() ? `?${p.toString()}` : "";
-    return get<{ events: UserAuditEvent[]; next_cursor: number }>(`/admin/audit${suffix}`).then((r) => ({
+  adminAudit: (filter: AdminAuditFilter = {}) =>
+    get<{ events: UserAuditEvent[]; next_cursor: number }>(`/admin/audit${auditFilterQuery(filter)}`).then((r) => ({
       events: arr(r.events),
       nextCursor: r.next_cursor ?? 0,
-    }));
-  },
-  adminAuthAudit: (
-    filter: {
-      query?: string;
-      ip?: string;
-      result?: string;
-      since?: string;
-      before?: string;
-      cursor?: number;
-      limit?: number;
-    } = {},
-  ) => {
-    const p = new URLSearchParams();
-    for (const [k, v] of Object.entries(filter)) {
-      if (v !== undefined && v !== "" && v !== 0) p.set(k, String(v));
-    }
-    const suffix = p.toString() ? `?${p.toString()}` : "";
-    return get<{ events: UserAuditEvent[]; summary: AuthAuditSummary; next_cursor: number }>(
-      `/admin/auth-audit${suffix}`,
+    })),
+  adminAuditExport: (filter: AdminAuditFilter = {}) =>
+    downloadAuditExport("/admin/audit/export", filter, "suncrow-account-audit.csv"),
+  adminAuthAudit: (filter: AdminAuthAuditFilter = {}) =>
+    get<{ events: UserAuditEvent[]; summary: AuthAuditSummary; next_cursor: number }>(
+      `/admin/auth-audit${auditFilterQuery(filter)}`,
     ).then((r) => ({
       events: arr(r.events),
       summary: r.summary ?? { sign_ins: 0, failures: 0, unique_ips: 0 },
       nextCursor: r.next_cursor ?? 0,
-    }));
-  },
+    })),
+  adminAuthAuditExport: (filter: AdminAuthAuditFilter = {}) =>
+    downloadAuditExport("/admin/auth-audit/export", filter, "suncrow-login-audit.csv"),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>
@@ -594,6 +640,7 @@ export const api = {
   createTask: (input: {
     name?: string;
     categoryId?: number;
+    categoryMode?: TaskCategoryMode;
     description: string;
     goal: string;
     llmProfileIds?: number[];
@@ -610,7 +657,8 @@ export const api = {
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
-      category_id: input.categoryId ?? null,
+      category_id: (input.categoryMode ?? "auto") === "manual" ? (input.categoryId ?? null) : null,
+      category_mode: input.categoryMode ?? "auto",
       description: input.description,
       goal: input.goal,
       llm_profile_ids: input.llmProfileIds ?? [],
@@ -817,6 +865,33 @@ export const api = {
   revokeTaskTargetPin: (id: string, pinId: number) => post<TargetPin>(`/tasks/${id}/target-pins/${pinId}/revoke`, {}),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
+  taskPriorityEntries: (id: string, limit = 50, offset = 0) =>
+    get<{ entries: AssetPriorityEntry[]; count: number; total: number }>(
+      `/tasks/${encodeURIComponent(id)}/priority-entries?limit=${limit}&offset=${offset}`,
+    ).then((r) => ({ entries: arr(r.entries), count: r.count ?? 0, total: r.total ?? 0 })),
+  taskPriorityDecisions: (id: string, limit = 100) =>
+    get<{ entries: AssetPriorityDecision[]; count: number }>(
+      `/tasks/${encodeURIComponent(id)}/priority-decisions?limit=${limit}`,
+    ).then((r) => ({ entries: arr(r.entries), count: r.count ?? 0 })),
+  refreshTaskPriorityEntries: (id: string) =>
+    post<{ result: unknown; refreshed_at: string }>(`/tasks/${encodeURIComponent(id)}/priority-entries/refresh`, {}),
+  taskPriorityHistory: (id: string, scoreId: number, limit = 20) =>
+    get<{ entries: AssetPriorityHistoryEntry[]; count: number }>(
+      `/tasks/${encodeURIComponent(id)}/priority-entries/${scoreId}/history?limit=${limit}`,
+    ).then((r) => ({ entries: arr(r.entries), count: r.count ?? 0 })),
+  taskPriorityBusinessImpact: (id: string, scoreId: number) =>
+    get<{ business_impact: AssetPriorityBusinessImpact | null }>(
+      `/tasks/${encodeURIComponent(id)}/priority-entries/${scoreId}/business-impact`,
+    ),
+  setTaskPriorityBusinessImpact: (id: string, scoreId: number, rating: number, rationale: string) =>
+    put<{ business_impact: AssetPriorityBusinessImpact }>(
+      `/tasks/${encodeURIComponent(id)}/priority-entries/${scoreId}/business-impact`,
+      { rating, rationale },
+    ),
+  taskPriorityBusinessImpactHistory: (id: string, scoreId: number, limit = 20) =>
+    get<{ entries: AssetPriorityBusinessImpactHistoryEntry[]; count: number }>(
+      `/tasks/${encodeURIComponent(id)}/priority-entries/${scoreId}/business-impact/history?limit=${limit}`,
+    ).then((r) => ({ entries: arr(r.entries), count: r.count ?? 0 })),
 
   // ---- workspace file manager (workDir) ----
   workspaceList: (path = "") => get<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),
@@ -1042,6 +1117,18 @@ export const api = {
     const p = new URLSearchParams();
     if (ownerScope) p.set("owner_scope", ownerScope);
     return post<AssetPlaneNetworkScope>(`/asset-planes/${plane}/network-scopes/${id}/confirm?${p.toString()}`, input);
+  },
+  assetPlaneNetworkScopeReassignOwner: (
+    plane: AssetPlaneKind,
+    ownerScope: string,
+    id: number,
+    targetOwnerScope: string,
+  ) => {
+    const p = new URLSearchParams();
+    if (ownerScope) p.set("owner_scope", ownerScope);
+    return patch<AssetPlaneNetworkScope>(`/asset-planes/${plane}/network-scopes/${id}/owner?${p.toString()}`, {
+      owner_scope: targetOwnerScope,
+    });
   },
   exportAssets: async (params: {
     format: "csv" | "json" | "xlsx";
@@ -1784,6 +1871,14 @@ export const api = {
     post<{ ok: boolean; bot: ChatBridgeIdentity; latency_ms: number }>(
       `/chat-bridges/${encodeURIComponent(kind)}/test`,
     ),
+  chatBridgeLinks: (kind: string) =>
+    get<ChatBridgeUserLink[]>(`/chat-bridges/${encodeURIComponent(kind)}/links`).then(arr),
+  chatBridgeLinkSet: (kind: string, chatUserId: string, userId: number) =>
+    put<ChatBridgeUserLink>(`/chat-bridges/${encodeURIComponent(kind)}/links/${encodeURIComponent(chatUserId)}`, {
+      user_id: userId,
+    }),
+  chatBridgeLinkDelete: (kind: string, chatUserId: string) =>
+    del<void>(`/chat-bridges/${encodeURIComponent(kind)}/links/${encodeURIComponent(chatUserId)}`),
   report: async (task?: string) => {
     if (MOCK) return mockReport(task);
     const r = await apiFetch(`/report${tq(task)}`);
@@ -2803,9 +2898,13 @@ export const api = {
     session_id: number;
     action: string;
     task_id: number;
+    provider_task_type?: string;
     command?: string;
     path?: string;
     new_path?: string;
+    pid?: number;
+    interval_seconds?: number;
+    jitter_percent?: number;
   }) => postDetailed<AccessActionPreview>("/access/actions/preview", input),
   executeAccessAction: (
     sessionId: number,
@@ -2818,6 +2917,8 @@ export const api = {
       artifact_id?: number;
       provider_task_type?: string;
       pid?: number;
+      interval_seconds?: number;
+      jitter_percent?: number;
       reason?: string;
     },
     idempotencyKey: string,
@@ -2915,5 +3016,28 @@ export const api = {
       listeners: arr(r.listeners),
       count: r.count ?? 0,
     }));
+  },
+  createC2Listener: (providerId: number, input: C2ListenerInput) =>
+    post<C2Listener>(`/c2/providers/${providerId}/listeners`, input),
+  stopC2Listener: (id: number) => post<C2Listener>(`/c2/listeners/${id}/stop`, {}),
+  c2Payloads: (company?: number | null, provider?: number | null, listener?: number | null) => {
+    const p = new URLSearchParams();
+    if (company && company > 0) p.set("company", String(company));
+    if (provider && provider > 0) p.set("provider", String(provider));
+    if (listener && listener > 0) p.set("listener", String(listener));
+    const q = p.toString();
+    return get<{ payloads: C2Payload[]; count: number }>(`/c2/payloads${q ? `?${q}` : ""}`).then((r) => ({
+      payloads: arr(r.payloads),
+      count: r.count ?? 0,
+    }));
+  },
+  c2Payload: (id: number) => get<C2Payload>(`/c2/payloads/${id}`),
+  generateC2Payload: (providerId: number, input: C2PayloadInput) =>
+    post<C2Payload>(`/c2/providers/${providerId}/payloads`, input),
+  deleteC2Payload: (id: number) => del<C2Payload>(`/c2/payloads/${id}`),
+  c2PayloadBlob: async (id: number) => {
+    const r = await apiFetch(`/c2/payloads/${id}/download`);
+    if (!r.ok) throw new Error(await errorMessage(r, t("Failed to download payload")));
+    return r.blob();
   },
 };

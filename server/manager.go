@@ -36,18 +36,23 @@ import (
 // sharing the process-wide asset store. ID is the PG task id as a string; ExpID
 // is the exploration the task owns.
 type Task struct {
-	ID           string `json:"id"`
-	ExpID        int64  `json:"exploration_id"`
-	Name         string `json:"name"` // optional task name; empty = unnamed
-	CategoryID   *int64 `json:"category_id,omitempty"`
-	CategoryName string `json:"category_name,omitempty"`
-	PinnedAt     int64  `json:"pinned_at,omitempty"`
-	Description  string `json:"description"`
-	Goal         string `json:"goal"`
-	CreatedAt    int64  `json:"created_at"`
-	CompletedAt  int64  `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
-	Paused       bool   `json:"paused"`
-	Queued       bool   `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
+	ID                        string   `json:"id"`
+	ExpID                     int64    `json:"exploration_id"`
+	Name                      string   `json:"name"` // optional task name; empty = unnamed
+	CategoryID                *int64   `json:"category_id,omitempty"`
+	CategoryName              string   `json:"category_name,omitempty"`
+	CategorySource            string   `json:"category_source,omitempty"`
+	CategoryConfidence        *float64 `json:"category_confidence,omitempty"`
+	CategoryReason            string   `json:"category_reason,omitempty"`
+	CategoryClassifierVersion string   `json:"category_classifier_version,omitempty"`
+	CategoryClassifiedAt      int64    `json:"category_classified_at,omitempty"`
+	PinnedAt                  int64    `json:"pinned_at,omitempty"`
+	Description               string   `json:"description"`
+	Goal                      string   `json:"goal"`
+	CreatedAt                 int64    `json:"created_at"`
+	CompletedAt               int64    `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
+	Paused                    bool     `json:"paused"`
+	Queued                    bool     `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
 	// their real FIFO order.
@@ -106,20 +111,25 @@ type Task struct {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
-	Name          string
-	PinnedAt      int64
-	Status        string
-	Paused        bool
-	Queued        bool
-	QueuedAt      int64
-	QueueMode     string
-	CompletedAt   int64
-	FirstRunAt    int64
-	DeadlineAt    int64
-	SourceTaskIDs []int64
-	CompanyIDs    []int64
-	CategoryID    *int64
-	CategoryName  string
+	Name                      string
+	PinnedAt                  int64
+	Status                    string
+	Paused                    bool
+	Queued                    bool
+	QueuedAt                  int64
+	QueueMode                 string
+	CompletedAt               int64
+	FirstRunAt                int64
+	DeadlineAt                int64
+	SourceTaskIDs             []int64
+	CompanyIDs                []int64
+	CategoryID                *int64
+	CategoryName              string
+	CategorySource            string
+	CategoryConfidence        *float64
+	CategoryReason            string
+	CategoryClassifierVersion string
+	CategoryClassifiedAt      int64
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -133,20 +143,25 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		Name:          t.Name,
-		PinnedAt:      t.PinnedAt,
-		Status:        t.Status,
-		Paused:        t.Paused,
-		Queued:        t.Queued,
-		QueuedAt:      t.QueuedAt,
-		QueueMode:     t.QueueMode,
-		CompletedAt:   t.CompletedAt,
-		FirstRunAt:    t.FirstRunAt,
-		DeadlineAt:    t.DeadlineAt,
-		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
-		CategoryID:    cloneInt64Ptr(t.CategoryID),
-		CategoryName:  t.CategoryName,
+		Name:                      t.Name,
+		PinnedAt:                  t.PinnedAt,
+		Status:                    t.Status,
+		Paused:                    t.Paused,
+		Queued:                    t.Queued,
+		QueuedAt:                  t.QueuedAt,
+		QueueMode:                 t.QueueMode,
+		CompletedAt:               t.CompletedAt,
+		FirstRunAt:                t.FirstRunAt,
+		DeadlineAt:                t.DeadlineAt,
+		SourceTaskIDs:             append([]int64(nil), t.SourceTaskIDs...),
+		CompanyIDs:                append([]int64(nil), t.CompanyIDs...),
+		CategoryID:                cloneInt64Ptr(t.CategoryID),
+		CategoryName:              t.CategoryName,
+		CategorySource:            t.CategorySource,
+		CategoryConfidence:        cloneFloat64Ptr(t.CategoryConfidence),
+		CategoryReason:            t.CategoryReason,
+		CategoryClassifierVersion: t.CategoryClassifierVersion,
+		CategoryClassifiedAt:      t.CategoryClassifiedAt,
 	}
 }
 
@@ -171,6 +186,11 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
 	t.CategoryName = state.CategoryName
+	t.CategorySource = state.CategorySource
+	t.CategoryConfidence = cloneFloat64Ptr(state.CategoryConfidence)
+	t.CategoryReason = state.CategoryReason
+	t.CategoryClassifierVersion = state.CategoryClassifierVersion
+	t.CategoryClassifiedAt = state.CategoryClassifiedAt
 	t.lifecycleMu.Unlock()
 }
 
@@ -185,6 +205,14 @@ type taskLLMState struct {
 }
 
 func cloneInt64Ptr(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func cloneFloat64Ptr(value *float64) *float64 {
 	if value == nil {
 		return nil
 	}
@@ -1112,8 +1140,11 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		ID: strconv.FormatInt(pt.ID, 10), ExpID: pt.ExplorationID,
 		Name:       pt.Name,
 		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
-		PinnedAt:    unixOrZero(pt.PinnedAt),
-		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
+		CategorySource: pt.CategorySource, CategoryConfidence: cloneFloat64Ptr(pt.CategoryConfidence),
+		CategoryReason: pt.CategoryReason, CategoryClassifierVersion: pt.CategoryClassifierVersion,
+		CategoryClassifiedAt: unixOrZero(pt.CategoryClassifiedAt),
+		PinnedAt:             unixOrZero(pt.PinnedAt),
+		Description:          pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,
@@ -1282,6 +1313,11 @@ func (m *Manager) DeleteTaskCategory(id int64) (bool, error) {
 			if state.CategoryID != nil && *state.CategoryID == id {
 				state.CategoryID = nil
 				state.CategoryName = ""
+				state.CategorySource = pgdb.TaskCategorySourceUncategorized
+				state.CategoryConfidence = nil
+				state.CategoryReason = ""
+				state.CategoryClassifierVersion = ""
+				state.CategoryClassifiedAt = time.Now().Unix()
 			}
 		})
 	}
@@ -1304,12 +1340,21 @@ func (m *Manager) SetTaskCategory(taskID string, categoryID *int64) (*pgdb.TaskC
 	task := m.tasks[taskID]
 	m.mu.RUnlock()
 	if task != nil {
+		source := pgdb.TaskCategorySourceUncategorized
+		if categoryID != nil {
+			source = pgdb.TaskCategorySourceManual
+		}
 		task.updateLifecycle(func(state *taskLifecycleState) {
 			state.CategoryID = cloneInt64Ptr(categoryID)
 			state.CategoryName = ""
 			if category != nil {
 				state.CategoryName = category.Name
 			}
+			state.CategorySource = source
+			state.CategoryConfidence = nil
+			state.CategoryReason = ""
+			state.CategoryClassifierVersion = ""
+			state.CategoryClassifiedAt = time.Now().Unix()
 		})
 	}
 	return category, nil
@@ -1338,6 +1383,10 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 	if category != nil {
 		categoryName = category.Name
 	}
+	source := pgdb.TaskCategorySourceUncategorized
+	if categoryID != nil {
+		source = pgdb.TaskCategorySourceManual
+	}
 	updated := make(map[string]bool, len(updatedIDs))
 	m.mu.RLock()
 	tasks := make([]*Task, 0, len(updatedIDs))
@@ -1353,6 +1402,11 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 		task.updateLifecycle(func(state *taskLifecycleState) {
 			state.CategoryID = cloneInt64Ptr(categoryID)
 			state.CategoryName = categoryName
+			state.CategorySource = source
+			state.CategoryConfidence = nil
+			state.CategoryReason = ""
+			state.CategoryClassifierVersion = ""
+			state.CategoryClassifiedAt = time.Now().Unix()
 		})
 	}
 	return updated, category, nil

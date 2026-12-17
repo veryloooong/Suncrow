@@ -20,7 +20,23 @@ var (
 	ErrAssetPlaneNotFound      = errors.New("asset plane item not found")
 	ErrAssetOwnerScopeNotFound = errors.New("asset owner scope not found")
 	ErrAssetPlaneOwnerConflict = errors.New("asset owner scope conflict")
+	ErrIntranetCompanyRequired = errors.New("intranet assets must be assigned to a company")
 )
+
+func requireIntranetCompanyScope(db *DB, scopeID int64) error {
+	var kind string
+	err := db.QueryRow(`SELECT kind FROM asset_owner_scopes WHERE id=$1`, scopeID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAssetOwnerScopeNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if kind != "company" {
+		return ErrIntranetCompanyRequired
+	}
+	return nil
+}
 
 // AssetPlaneStore operates on the intranet/cloud asset read models and their
 // shared owner-scope/reference registry.
@@ -1979,6 +1995,114 @@ func planeObjectTable(plane, kind string) string {
 	return ""
 }
 
+type planeReassignPlan struct {
+	refs       []planeRefRow
+	movedIDs   []int64
+	hostIDs    []int64
+	movedArray string
+	hostArray  string
+}
+
+func collectPlaneReassignPlanTx(tx *sql.Tx, roots ...int64) (*planeReassignPlan, error) {
+	refs := make([]planeRefRow, 0, 8)
+	seen := map[int64]bool{}
+	queue := make([]int64, 0, len(roots))
+	for _, root := range roots {
+		if root > 0 && !seen[root] {
+			queue = append(queue, root)
+		}
+	}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if seen[current] {
+			continue
+		}
+		seen[current] = true
+		ref, err := loadPlaneRef(tx, current)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return nil, err
+		}
+		refs = append(refs, ref)
+		deps, err := dependentPlaneRefs(tx, ref.Kind, ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, dep := range deps {
+			if !seen[dep.ID] {
+				queue = append(queue, dep.ID)
+			}
+		}
+	}
+	plan := &planeReassignPlan{refs: refs}
+	for _, ref := range refs {
+		plan.movedIDs = append(plan.movedIDs, ref.ID)
+		if ref.Kind == "host" {
+			plan.hostIDs = append(plan.hostIDs, ref.ID)
+		}
+	}
+	plan.movedArray = marshalInt64Array(plan.movedIDs)
+	plan.hostArray = marshalInt64Array(plan.hostIDs)
+	return plan, nil
+}
+
+func (s *AssetPlaneStore) checkPlaneReassignConflictsTx(tx *sql.Tx, plane string, refs []planeRefRow, targetScopeID int64) error {
+	for _, ref := range refs {
+		conflict, err := s.refConflictTarget(tx, plane, ref, targetScopeID)
+		if err != nil {
+			return err
+		}
+		if conflict > 0 {
+			return fmt.Errorf("%w: target scope already contains %s %q (ref %d)", ErrAssetPlaneOwnerConflict, ref.Kind, ref.Name, conflict)
+		}
+	}
+	return nil
+}
+
+func applyPlaneOwnerMoveTx(tx *sql.Tx, plane string, plan *planeReassignPlan, targetScopeID int64) (int64, error) {
+	for _, ref := range plan.refs {
+		if _, err := tx.Exec(`UPDATE asset_refs SET owner_scope_id=$1, updated_at=now() WHERE id=$2`, targetScopeID, ref.ID); err != nil {
+			return 0, err
+		}
+		table := planeObjectTable(plane, ref.Kind)
+		if table == "" {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE `+table+` SET owner_scope_id=$1, updated_at=now() WHERE ref_id=$2`, targetScopeID, ref.ID); err != nil {
+			return 0, err
+		}
+	}
+	if len(plan.hostIDs) > 0 {
+		if _, err := tx.Exec(`UPDATE intranet_host_addresses SET owner_scope_id=$1, updated_at=now() WHERE host_ref_id = ANY($2::bigint[])`, targetScopeID, plan.hostArray); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`UPDATE host_directory_bindings SET owner_scope_id=$1, updated_at=now() WHERE host_ref_id = ANY($2::bigint[])`, targetScopeID, plan.hostArray); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE asset_observations SET owner_scope_id=$1 WHERE asset_ref_id = ANY($2::bigint[])`, targetScopeID, plan.movedArray); err != nil {
+		return 0, err
+	}
+	relRes, err := tx.Exec(`
+		DELETE FROM asset_relations
+		WHERE (from_ref_id = ANY($1::bigint[]) OR to_ref_id = ANY($1::bigint[]))
+		  AND NOT (from_ref_id = ANY($1::bigint[]) AND to_ref_id = ANY($1::bigint[]))`, plan.movedArray)
+	if err != nil {
+		return 0, err
+	}
+	droppedRelations, _ := relRes.RowsAffected()
+	if _, err := tx.Exec(`
+		UPDATE asset_relations
+		SET owner_scope_id=$1, updated_at=now()
+		WHERE from_ref_id = ANY($2::bigint[]) AND to_ref_id = ANY($2::bigint[])`, targetScopeID, plan.movedArray); err != nil {
+		return 0, err
+	}
+	return droppedRelations, nil
+}
+
 func (s *AssetPlaneStore) refConflictTarget(tx *sql.Tx, plane string, ref planeRefRow, targetScopeID int64) (int64, error) {
 	var existing int64
 	err := tx.QueryRow(`
@@ -2038,8 +2162,16 @@ func (s *AssetPlaneStore) ReassignOwner(plane string, currentOwner AssetOwnerSco
 	if !validAssetPlane(plane) {
 		return nil, fmt.Errorf("invalid asset plane %q", plane)
 	}
+	if plane == AssetPlaneIntranet && target.Kind != "company" {
+		return nil, ErrIntranetCompanyRequired
+	}
 	if target.Kind != "company" && target.Kind != "unassigned" {
 		return nil, fmt.Errorf("target owner scope must be a company or unassigned")
+	}
+	if plane == AssetPlaneIntranet {
+		if err := requireIntranetCompanyScope(s.db, target.ID); err != nil {
+			return nil, err
+		}
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -2087,103 +2219,38 @@ func (s *AssetPlaneStore) ReassignOwner(plane string, currentOwner AssetOwnerSco
 
 	// Collect the root and all dependent references, following the ownership
 	// tree so moving a host/domain/tenant never strands child objects behind.
-	refs := make([]planeRefRow, 0, 8)
-	seen := map[int64]bool{}
-	queue := []int64{refID}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-		if seen[current] {
-			continue
-		}
-		seen[current] = true
-		ref, err := loadPlaneRef(tx, current)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			return nil, err
-		}
-		refs = append(refs, ref)
-		deps, err := dependentPlaneRefs(tx, ref.Kind, ref.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, dep := range deps {
-			if !seen[dep.ID] {
-				queue = append(queue, dep.ID)
-			}
-		}
-	}
-
-	for _, ref := range refs {
-		conflict, err := s.refConflictTarget(tx, plane, ref, target.ID)
-		if err != nil {
-			return nil, err
-		}
-		if conflict > 0 {
-			return nil, fmt.Errorf("%w: target scope already contains %s %q (ref %d)", ErrAssetPlaneOwnerConflict, ref.Kind, ref.Name, conflict)
-		}
-	}
-
-	movedIDs := make([]int64, 0, len(refs))
-	hostIDs := make([]int64, 0)
-	for _, ref := range refs {
-		movedIDs = append(movedIDs, ref.ID)
-		if ref.Kind == "host" {
-			hostIDs = append(hostIDs, ref.ID)
-		}
-	}
-	movedArray := marshalInt64Array(movedIDs)
-
-	for _, ref := range refs {
-		if _, err := tx.Exec(`UPDATE asset_refs SET owner_scope_id=$1, updated_at=now() WHERE id=$2`, target.ID, ref.ID); err != nil {
-			return nil, err
-		}
-		table := planeObjectTable(plane, ref.Kind)
-		if table == "" {
-			continue
-		}
-		if _, err := tx.Exec(`UPDATE `+table+` SET owner_scope_id=$1, updated_at=now() WHERE ref_id=$2`, target.ID, ref.ID); err != nil {
-			return nil, err
-		}
-	}
-	if len(hostIDs) > 0 {
-		hostArray := marshalInt64Array(hostIDs)
-		if _, err := tx.Exec(`UPDATE intranet_host_addresses SET owner_scope_id=$1, updated_at=now() WHERE host_ref_id = ANY($2::bigint[])`, target.ID, hostArray); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(`UPDATE host_directory_bindings SET owner_scope_id=$1, updated_at=now() WHERE host_ref_id = ANY($2::bigint[])`, target.ID, hostArray); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := tx.Exec(`UPDATE asset_observations SET owner_scope_id=$1 WHERE asset_ref_id = ANY($2::bigint[])`, target.ID, movedArray); err != nil {
-		return nil, err
-	}
-	relRes, err := tx.Exec(`
-		DELETE FROM asset_relations
-		WHERE (from_ref_id = ANY($1::bigint[]) OR to_ref_id = ANY($1::bigint[]))
-		  AND NOT (from_ref_id = ANY($1::bigint[]) AND to_ref_id = ANY($1::bigint[]))`, movedArray)
+	plan, err := collectPlaneReassignPlanTx(tx, refID)
 	if err != nil {
 		return nil, err
 	}
-	droppedRelations, _ := relRes.RowsAffected()
-	if _, err := tx.Exec(`
-		UPDATE asset_relations
-		SET owner_scope_id=$1, updated_at=now()
-		WHERE from_ref_id = ANY($2::bigint[]) AND to_ref_id = ANY($2::bigint[])`, target.ID, movedArray); err != nil {
+	if err := s.checkPlaneReassignConflictsTx(tx, plane, plan.refs, target.ID); err != nil {
 		return nil, err
 	}
-	detail, err := json.Marshal(map[string]any{
-		"plane":             plane,
-		"moved_refs":        len(movedIDs),
-		"dropped_relations": droppedRelations,
-	})
+	droppedRelations, err := applyPlaneOwnerMoveTx(tx, plane, plan, target.ID)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(actor) == "" {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
 		actor = "api"
+	}
+	scopeChanges, err := reconcileMovedHostNetworkScopesTx(
+		tx, fromOwner, target.ID, plan.hostIDs, nil, actor, refID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	detailMap := map[string]any{
+		"plane":             plane,
+		"moved_refs":        len(plan.movedIDs),
+		"dropped_relations": droppedRelations,
+	}
+	if len(scopeChanges) > 0 {
+		detailMap["network_scopes"] = scopeChanges
+	}
+	detail, err := json.Marshal(detailMap)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(`
 		INSERT INTO asset_scope_audit(entity_ref_id, action, from_owner_scope_id, to_owner_scope_id, actor, detail)

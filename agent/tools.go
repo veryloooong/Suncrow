@@ -659,6 +659,9 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// negative results) so the planner sees them in one call; full content
 	// via node_detail(id).
 	vulnNodes, _ := t.ts.ListByKind(db.KindFinding, 1000)
+	if err := t.ts.PopulateFindingTrafficIDs(vulnNodes); err != nil {
+		slog.Warn("[findings] failed to load duplicate relationships for task summary", "err", err)
+	}
 	factNodes, _ := t.ts.ListByKind(db.KindFact, 1000) // newest first
 	// findings_total is what goal judgment reads. A false_positive, duplicate,
 	// or ignored triage label is not an open finding, so it does not count.
@@ -1201,6 +1204,12 @@ func compactFinding(n *db.Node) map[string]any {
 	if st, ok := p["status"]; ok && st != nil && st != "" {
 		m["status"] = st
 	}
+	if dup, ok := p["duplicate_of"]; ok && dup != nil {
+		m["duplicate_of"] = dup
+	}
+	if dupNode, ok := p["duplicate_of_node_id"]; ok && dupNode != nil {
+		m["duplicate_of_node_id"] = dupNode
+	}
 	return m
 }
 
@@ -1221,6 +1230,13 @@ func findingTriageBlocksGoal(status string) bool {
 func countActionableFindings(nodes []*db.Node) int {
 	n := 0
 	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		var payload map[string]any
+		if json.Unmarshal(node.Payload, &payload) == nil && payload["duplicate_of"] != nil {
+			continue
+		}
 		if !findingTriageBlocksGoal(findingPayloadStatus(node)) {
 			n++
 		}
@@ -1229,7 +1245,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List this task's finding observations and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+state+status+duplicate_of). Duplicate observations are retained and point to their canonical finding; they are not separate new issues. Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)
@@ -1902,46 +1918,19 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), AssetRefIDs: assetRefIDs, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
-		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
-		// an already registered finding?" in one small request instead of a
-		// main-model turn. A confident duplicate is not registered a second time —
-		// the caller is told which finding to extend. Every failure path (no client,
-		// no existing findings, transport error, low confidence) falls through to
-		// the normal registration below.
-		//
-		// force_register is the way back out of a wrong suppression: without it the
-		// advice "register it again if it is distinct" is unactionable, because the
-		// retry hits the same check and is suppressed again.
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), AssetRefIDs: assetRefIDs, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, ForceRegister: a.ForceRegister}
+		dedupSource := ""
+		// The fingerprint and triage checks are advisory only. Every observation
+		// is still persisted so its task, node, and evidence remain auditable; the
+		// recorder stores a duplicate_of link when either check identifies a root.
 		if a.ForceRegister {
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "candidate", a.Name)
 		} else if dup, ok := t.fingerprintDuplicate(input); ok {
-			res := map[string]any{
-				"duplicate_of_finding_id":      dup.FindingID,
-				"duplicate_of_finding_node_id": dup.NodeID,
-				"dedup_source":                 "fingerprint",
-				"fingerprint":                  dup.Fingerprint,
-				"evidence_status":              "duplicate_not_registered",
-				"note": fmt.Sprintf("Deterministic fingerprint (%s) matched already registered finding_id %d (exploration node %d), so no new finding was created. "+
-					"To extend that finding with new evidence, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
-					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
-					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
-			}
-			raw, _ := json.Marshal(res)
-			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
+			input.DuplicateOf = dup.FindingID
+			dedupSource = "fingerprint"
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
-			res := map[string]any{
-				"duplicate_of_finding_id":      ans.DuplicateOf,
-				"duplicate_of_finding_node_id": ans.DuplicateOfNode,
-				"triage_confidence":            ans.Confidence,
-				"evidence_status":              "duplicate_not_registered",
-				"note": fmt.Sprintf("Triage matched this finding to already registered finding_id %d (exploration node %d), so no new finding was created. "+
-					"To extend that finding, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
-					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
-					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
-			}
-			raw, _ := json.Marshal(res)
-			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
+			input.DuplicateOf = ans.DuplicateOf
+			dedupSource = "triage"
 		}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
@@ -1974,12 +1963,20 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			*db.RecordedFinding
 			EvidenceStatus string `json:"evidence_status"`
 			EvidenceNote   string `json:"evidence_note,omitempty"`
-		}{RecordedFinding: recorded, EvidenceStatus: "bound"}
+			DedupSource    string `json:"dedup_source,omitempty"`
+		}{RecordedFinding: recorded, EvidenceStatus: "bound", DedupSource: dedupSource}
+		if recorded.DuplicateOf > 0 {
+			result.EvidenceNote = fmt.Sprintf("This observation was saved and linked to canonical finding %d. Its task and evidence history are retained.", recorded.DuplicateOf)
+		}
 		if len(recorded.Traffic.Bindings) == 0 {
 			result.EvidenceStatus = "not_bound"
-			result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). Bind verified HTTP traffic via bind_finding_traffic or the findings page; for non-HTTP goals, prove the goal with a fact backed by a recorded operator message. Do not create the finding again."
+			if result.EvidenceNote == "" {
+				result.EvidenceNote = "Finding saved without bound traffic (recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset is bound). Bind verified HTTP traffic via bind_finding_traffic or the findings page; for non-HTTP goals, prove the goal with a fact backed by a recorded operator message. Do not create the finding again."
+			}
 			if !findingTrafficBindingEnabled() {
-				result.EvidenceNote = "Finding saved without bound traffic. Automatic agent traffic binding is off: this finding remains visible but cannot close a goal unless traffic is bound manually later (or a non-HTTP goal is proven with a fact backed by a recorded operator message)."
+				if recorded.DuplicateOf == 0 {
+					result.EvidenceNote = "Finding saved without bound traffic. Automatic agent traffic binding is off: this finding remains visible but cannot close a goal unless traffic is bound manually later (or a non-HTTP goal is proven with a fact backed by a recorded operator message)."
+				}
 			}
 		}
 		if ignoredHintNote != "" {
@@ -2993,6 +2990,10 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// list_untested_assets: query untested assets in this task's scope on demand
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
+		// list_priority_entries: deterministic candidate queue for uncovered scoped assets.
+		t.listPriorityEntries(),
+		t.getPriorityExplanation(),
+		t.recordPriorityDecision(),
 		// Native scan plane: one-shot scan jobs only. The scheduler stays
 		// operator-owned; the planner can create, wait/poll and inspect results.
 		t.createScanJobTool(), t.getScanStatusTool(), t.listScanResultsTool(),

@@ -11,15 +11,14 @@ import {
   LinkIcon,
   NetworkIcon,
   RefreshCwIcon,
-  SearchIcon,
   ServerIcon,
   WaypointsIcon,
 } from "lucide-react";
 
+import { AssetDslSearch } from "@/components/asset-dsl-search";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
@@ -305,13 +304,15 @@ export function AssetFamiliesPanel({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-full max-w-md">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
+        <div className="w-full min-w-0 max-w-2xl">
+          <AssetDslSearch
+            query={query}
+            onChange={setQuery}
+            loading={loading}
+            error=""
             placeholder={t("Search asset families…")}
-            className="h-9 bg-background pl-9"
+            dsl={false}
+            showStatus={false}
           />
         </div>
         <div className="flex items-center gap-1.5 text-muted-foreground text-xs">

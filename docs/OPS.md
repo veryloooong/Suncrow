@@ -80,9 +80,47 @@ sliver-server operator \
   port to the public network. The adapter dialer ignores HTTP proxy
   environment variables.
 - `Test` is a read-only health check and remains available while C2 is off.
-  `Sync` and target actions require `c2.enabled=true`. Sync imports sessions and
-  mirrors `GetJobs` listener metadata into the read-only Listeners tab; it never
-  starts, stops or edits a listener.
+  `Sync`, Listener/Payload writes and target actions require `c2.enabled=true`.
+  Sync imports sessions and refreshes the Listener snapshot from `GetJobs`.
+  `listener_error` in the sync summary does not block session sync and does not
+  overwrite existing Listener state.
+- Listeners are managed through the C2 Listeners tab or C2 control APIs:
+  `Start*Listener` creates `mtls`/`http`/`https`/`dns`/`wg` jobs, `GetJobs`
+  refreshes `online`/`stale` state, and `KillJob` marks a Listener `stopped`.
+  HTTP/HTTPS enforce OTP by default (`disable_otp=true` explicitly disables it);
+  do not claim DNS OTP enforcement because Sliver's DNS listener behavior is not
+  reliable for that guarantee. Starting a Listener requires a healthy Provider.
+  **Stopping a Listener only stops the job; it does not kill existing implants
+  or sessions.** C2 has no Close action; target termination is the approved
+  `kill_implant` action.
+- Generated Payloads live under the panel data directory, `data/c2-payloads`
+  (`/app/data/c2-payloads` in the default Compose mount). The store creates
+  directories with `0700` and files with `0600`, writes by content-addressed
+  SHA-256, and enforces a 32 MiB per-payload ceiling. Generation runs Sliver's
+  compilation and can take several minutes (the panel-to-adapter call allows
+  about 10 minutes). Back up `data/c2-payloads` and the `c2_payloads` metadata
+  table as one recovery point; never mount this directory into a workspace or
+  agent-readable path, and never expose `StorageURI` or payload bytes through
+  APIs, Agent tools, SSE, logs, or audit.
+- Download returns an attachment with `nosniff` and records metadata-only audit.
+  Deleting a Payload deletes its Sliver build (NotFound is treated as already
+  deleted), soft-deletes the catalog row, and unlinks the blob only after the
+  last live `storage_uri` reference is gone. There is no automatic orphan-blob
+  GC: monitor `data/c2-payloads/blobs` and clean unreferenced blobs during a
+  maintenance window. Already staged artifacts, action rows, approvals, and
+  audit history are not deleted with the payload.
+- C2 control permissions: Listener list/start and Payload list/detail/generate/
+  download require `C2Operate`; Listener stop and Payload delete require
+  `SystemAdmin` (AI calls also require `C2Operate`). In the built-in roles only
+  `admin` currently holds `C2Operate`. AI staging (`access_c2_payload_stage`)
+  copies the Payload into the session artifact store and submits an `upload`
+  action through L4 approval and the Action Ledger; `access_upload` itself is
+  not bound by default.
+- When `c2.enabled=false`, Listener/Payload writes and Payload downloads return
+  409 and Sync is blocked; `Test` remains read-only when the Provider is not
+  disabled. Turning C2 off does not stop Listeners or kill implants. A degraded
+  Provider rejects new Listener/Payload creation but still allows cleanup
+  (Stop/Delete) when Sliver remains reachable.
 - `sliver-server-data` and `sliver-bootstrap` contain operator credentials and
   Sliver runtime state. Back them up only to protected storage and never mount
   them into agent-accessible paths. Deleting `sliver-server-data` creates a new
@@ -139,6 +177,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Noise profile | `SUNCROW_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
 | Untrusted-output boundary | on by default; `SUNCROW_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
 | Trusted proxies for login rate limit | `SUNCROW_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
+| User/auth audit retention | `SUNCROW_USER_AUDIT_RETENTION_DAYS` (unset or `0` disables; `1`–`36500` prunes `auth.*` and `user.*` rows older than N days at startup and daily; other audit families are untouched) | `server/audit_retention.go` |
 | Target user agent | `SUNCROW_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `SUNCROW_TASK_BUDGET_TOKENS` / `_TURNS`, `SUNCROW_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
 | Live model judge test | `SUNCROW_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
@@ -376,7 +415,7 @@ Run `scripts/rotate-secrets.sh` whenever key material may have been exposed (for
 example after running unisolated or after an incident):
 
 ```bash
-# With PostgreSQL (re-encrypts all enc:v1:* rows and bumps auth.password_version atomically):
+# With PostgreSQL (re-encrypts all enc:v1:* rows and revokes active sessions atomically):
 SUNCROW_PG_DSN="$SUNCROW_PG_DSN" scripts/rotate-secrets.sh --key-dir ./keys
 
 # Inside Docker Compose:
@@ -388,10 +427,11 @@ What the script does:
 1. Tightens `--key-dir` to `0700` and stages new `jwt.key` and `secret.key` files
    in the same directory with `umask 077` (`0600`).
 2. Re-encrypts every sealed column and secret setting in PostgreSQL from the old
-   `secret.key` to the new `secret.key` and increments `auth.password_version`
+   `secret.key` to the new `secret.key` and revokes every active `user_sessions`
+   row
    inside a single database transaction **before** moving `secret.key` into place.
    If the database transaction fails, neither key file changes.
 3. Atomically replaces `secret.key` and `jwt.key` via `mv` and `fsync`s the directory.
 4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
-   incrementing `auth.password_version`). Restart Suncrow immediately afterwards so
+   revoking `user_sessions`). Restart Suncrow immediately afterwards so
    the running server loads the new keys.

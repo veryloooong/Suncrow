@@ -9,13 +9,16 @@
 Suncrow 不做“内置 C2 产品”，做后渗透的**访问面（Access Plane）**：
 
 - WebShell 原生接入，P1 只支持 panel-direct 的表单一句话。
-- C2 只接 Sliver，而且只接**已有会话**；只镜像已有 listener，不建/停 listener，
-  不生成/分发 payload。
+- C2 只接 Sliver：Suncrow 管理 listener 启停与 payload 生成/下载/暂存分发，并对
+  **已归属会话**执行动作；Sliver 仍是执行引擎和运行时状态事实源。
 - 所有对目标产生影响的动作进 `postex_actions` 账本，统一队列、审批、证据和 AI 工具。
-- 探测、关闭、吊销、provider 同步属于**控制面操作**，写状态表和 `audit_events`，不伪造动作账本。
+- 探测、WebShell 关闭、吊销、provider 同步以及 C2 listener/payload 生命周期属于
+  **控制面操作**，写状态表和 `audit_events`，不伪造动作账本；payload 暂存上传仍走
+  L4 审批和动作账本。
 - 动作必须绑定任务；没有任务 scope 的“聊天里直接打一台机器”不做。
 
 数据流：`Task → Access Session → Action(queued/awaiting_approval) → Dispatcher → Ledger/Artifact`。
+C2 控制面数据流：`Task/SystemAdmin → C2 Control(listener/payload) → Sliver Adapter → c2_listeners/c2_payloads + audit`。
 
 C2 只接 Sliver：Sliver 有 interactive 和 beacon 两种执行模型，beacon 是主路径，interactive 只作补充。
 beacon 是异步、受 sleep/jitter 影响的常用模型；interactive 是长连接、即时流式的补充模型。
@@ -24,7 +27,10 @@ gRPC/mTLS 可以独立进程集成。当前只实现 Sliver 适配器，不抽�
 ### 0.1 不做
 
 - 其他 C2 provider（如 Mythic）、原生 HTTP beacon。
-- listener 创建/停止、payload 生成/分发。
+- C2 Close。Sliver 没有可靠的“只关闭客户端会话、不杀死 implant”RPC；目标终止动作是
+  `kill_implant` 任务动作。
+- 没有任务 scope 的 provider/listener/payload 控制，或对未归属 C2 会话执行动作；
+  provider 配置/Test/Sync 仍只由 `SystemAdmin` 管理。
 - target-side pivot/SOCKS/portfwd 网关；Sliver 自带的 pivot/socks5/portfwd 也不属于
   Access Plane（见 7.8）。操作员部署的内网代理只作为 WebShell 的 `task_egress`
   网络层，不是目标侧 pivot。
@@ -34,20 +40,27 @@ gRPC/mTLS 可以独立进程集成。当前只实现 Sliver 适配器，不抽�
 ### 0.2 设计不变量
 
 1. **Access Plane 不是 C2 产品**：Suncrow 统一会话、动作、审批、证据和 AI 工具，不统一传输协议。
-2. **C2 只接 Sliver 已有会话**：默认由独立 `sliver-server` 容器提供本地 Sliver Server，
-   也支持外部独立部署；只读镜像已有 listener，不建/停 listener、不生成/分发 payload。
+2. **C2 只接 Sliver**：默认由独立 `sliver-server` 容器提供本地 Sliver Server，
+   也支持外部独立部署。Suncrow 负责 listener 启停、payload 生成/下载/暂存和已归属
+   会话动作，Sliver 负责实际传输与 implant 构建；两边状态以 `c2_listeners`/
+   `c2_payloads` 和审计事件对齐。
 3. **WebShell 的 connection 是唯一归属源**：session 不提供 attach/detach；改资产必须改 connection。
-4. **所有执行类目标动作（`exec`/文件/`task`）必须有 task_id**，进 `postex_actions`，
-   并在 insert 前和 dispatch 前各过一遍门禁；`probe`/`close` 是控制面，写 audit，
-   不写动作账本。
+4. **所有执行类目标动作（`exec`/文件/`task`/`upload`）必须有 task_id**，进
+   `postex_actions`，并在 insert 前和 dispatch 前各过一遍门禁。`probe`/`close`、
+   provider 同步、listener 启停和 payload 生成/下载/删除是控制面，写 audit/状态，
+   不写动作账本；把 payload 暂存后上传到会话是 `upload` 动作，必须走审批和账本。
 5. **目标身份默认自动匹配**；`operator_attested` 只是 SystemAdmin + note 的显式例外，不能绕过授权。
-6. **C2 默认 beacon-first**：`EnqueueTask → PollTask`；interactive 只作补充；C2 没有 Close，只有 kill 动作。
+6. **C2 默认 beacon-first**：`EnqueueTask → PollTask`；interactive 只作补充；C2 没有
+   Close，只有 `kill_implant` 目标动作。**Listener Stop 只停止监听 job，不杀已有
+   implant，也不结束已有会话**。
 7. **`unknown` 不自动重试**；`cancelling` 不等于已停止，必须由 provider 确认或按真实结果收敛。
 8. **task_egress 是可选能力**：只复用 panel-local reservation，单实例可用，失败不回落 direct，P5 才启用。
 9. **默认关闭**：`access.enabled=false`、`c2.enabled=false`、`access.task_egress.enabled=false`。
 10. **Sliver proxy/pivot 不是 Access 动作**：C2 proxy/pivot 只改 Sliver 路由；
     `socks5`/`portfwd`/`rportfwd` 是操作员旁路，不能绕过 `postex_actions`、task scope
     和审批；受管演练必须禁用或单独审批（见 7.8）。
+11. **payload 二进制不进入元数据面**：API、Agent 工具、SSE 和审计只返回 payload
+    元数据，不返回 Sliver 凭据、二进制正文或 `StorageURI`；下载和暂存必须重新鉴权。
 
 ---
 
@@ -64,7 +77,7 @@ gRPC/mTLS 可以独立进程集成。当前只实现 Sliver 适配器，不抽�
 | 目标门禁 | `intercept.PinnedDialerDirect`、`RedirectCheck`、`GateRenderedURL` | WebShell HTTP 目标校验 |
 | 秘密 | `db/secrets.go` AES-256-GCM | WebShell 密码/cookie、Sliver mTLS 凭据 |
 | 审计 | `audit_events` | 生命周期、权限、配置、下载、审批 |
-| 权限 | `server/perm`：`View/Operate/ApproveTask/ApprovePolicy/SystemAdmin` | 路由与动作授权 |
+| 权限 | `server/perm`：`View/Operate/ApproveTask/ApprovePolicy/C2Operate/SystemAdmin` | 路由与动作授权 |
 | Agent 工具 | `agent.ToolSet`、`BuiltinToolSeeds`、`ToolResolve` | 注册 Access 工具并按 Agent 绑定 |
 
 ### 1.2 两套远程执行语义
@@ -131,7 +144,12 @@ interactive 作为补充路径，直接 `ExecInteractive`，不作为默认执�
 - `attach/detach`：会话归属。
 - `close`：仅 WebShell，关闭本地会话/展示状态；不向目标发送 kill。
 - `task_cancel`：取消 provider 任务。
-- `listener` 管理 / `payload`：本设计不提供；只读镜像已有 listener。
+- `listener` 启停、`payload` 生成/下载/删除：Sliver 控制面，写 `c2_listeners`/
+  `c2_payloads` 和 `audit_events`，不进 `postex_actions`。Stop Listener 只停止监听
+  job，不影响已连接的 implant/session；删除 payload 只删除目录项和 Sliver build，
+  不改写已暂存 artifact 或动作历史。
+- `payload` 暂存上传：先登记 `postex_artifacts`，再创建 `action='upload'` 的
+  `postex_actions`，经 L4 审批后由 dispatcher 执行。
 
 `kill_implant`、`reconfigure`、`terminate_process` 不是控制面：它们会改变目标状态，
 必须写 `action='task'` 并走风险分级/审批。`probe` 是固定的 echo 探活，不接收操作员
@@ -156,9 +174,9 @@ interactive 作为补充路径，直接 `ExecInteractive`，不作为默认执�
 
 ### D5：C2 服务器（provider）必须绑定公司
 
-`c2_providers.company_id NOT NULL`，会话公司从 provider 继承；listener 只做只读镜像，
-生命周期仍由 Sliver 管理。
-跨公司共享 provider 需要独立的凭据隔离和审计模型，当前不支持。
+`c2_providers.company_id NOT NULL`，会话、listener、payload 的公司都从 provider
+继承；provider 配置只用 `SystemAdmin`。listener 启停与 payload 生命周期通过 provider
+凭据受控发起，并记审计；跨公司共享 provider 需要独立的凭据隔离和审计模型，当前不支持。
 
 ### D6：执行类动作统一入队，执行模型分开
 
@@ -193,8 +211,10 @@ interactive 作为补充路径，直接 `ExecInteractive`，不作为默认执�
 
 ### D10：AI 只认 session/action id
 
-Agent 工具只接受 `postex_session_id`、`action_id` 和业务参数。不接受 URL、密码、
-token、provider endpoint、原始 HTTP 模板。连接管理和 provider 管理不注册给任何 Agent。
+Agent 工具只接受 `postex_session_id`、`action_id`、`provider_id`、`listener_id`、
+`payload_id` 和业务参数。不接受 URL、密码、token、provider endpoint、原始 HTTP
+模板。WebShell 连接管理和 provider 配置不注册给 Agent；C2 控制工具受 `C2Operate`、
+`SystemAdmin`、task scope、公司隔离与审批约束，不能绕过归属或门禁。
 
 ### D11：默认关闭，显式启用
 
@@ -212,7 +232,9 @@ token、provider endpoint、原始 HTTP 模板。连接管理和 provider 管理
 flowchart LR
     U["Web Console / API / Agent"] --> API["Suncrow API"]
     API --> SVC["postex.Service"]
+    API --> C2CTL["C2 Control<br/>listener / payload / sync"]
     SVC --> GATE["Policy Gate<br/>开关 + 公司授权 + task_asset_links + 归属"]
+    C2CTL --> GATE
     SVC --> RISK["Risk Classifier<br/>L1-L5"]
     RISK --> APPR["Intercept<br/>pending + expires_at"]
     SVC --> LEDGER["postex_actions<br/>append-only"]
@@ -225,11 +247,15 @@ flowchart LR
     EGRESS --> TUNNEL["Tunnel Runner"]
     TUNNEL --> TARGET
     SLIVER --> EXT["Sliver Server<br/>默认本地容器 / 外部实例"]
+    C2CTL --> SLIVER
+    C2CTL --> PAY["c2_payloads + C2PayloadStore<br/>data/c2-payloads"]
+    C2CTL --> AUDIT["audit_events"]
     DISP --> ART["postex_artifacts<br/>hash + storage"]
     DISP --> ACT["activity"]
     DISP --> AUDIT["audit_events"]
     DISP --> SSE["SSE / LISTEN-NOTIFY"]
     SVC --> PG["PostgreSQL"]
+    C2CTL --> PG
 ```
 
 部署视图：
@@ -239,11 +265,13 @@ flowchart TB
     subgraph PANEL["Suncrow Panel（单实例起步）"]
         UI["Access UI / API / Agent Tools"]
         SVC["postex.Service<br/>授权 / 风险 / 审批 / 账本"]
+        CTL["C2 Control<br/>listener / payload / sync"]
         DISP["Dispatcher<br/>队列 / lease / 对账"]
         WS["WebShell Transport"]
         SLAD["Sliver Adapter<br/>独立进程（GPL 边界）"]
         PG["PostgreSQL<br/>授权 / 动作 / 证据元数据"]
         ART["Artifact Store<br/>hash + retention"]
+        PAY["C2 Payload Store<br/>data/c2-payloads"]
     end
 
     subgraph EGRESS["可选网络层"]
@@ -255,11 +283,15 @@ flowchart TB
     end
 
     UI --> SVC
+    UI --> CTL
     SVC --> PG
+    CTL --> PG
+    CTL --> PAY
     SVC --> DISP
     DISP --> WS
     DISP --> SLAD
     DISP --> ART
+    CTL --> SLAD
     WS -->|direct| T1["目标 HTTP(S)"]
     WS -->|task_egress| TUN
     TUN --> T2["目标 HTTP(S)"]
@@ -271,6 +303,9 @@ flowchart TB
 
 - **PG 是授权、审批、账本的事实源**；Sliver 是它自己运行时状态的事实源。
 - **UI 不直接发包**：所有动作走 `postex.Service`。
+- **C2 控制面直接调用 Sliver adapter**：provider 同步、listener 启停和 payload
+  生成/下载/删除不经过 dispatcher，但同样要过权限、公司/task scope、provider 健康与
+  审计；payload 暂存上传会转成 `postex_actions` 的 `upload` 动作。
 - **dispatcher 是执行类动作的唯一执行入口**：API/Agent 只入队；`probe`/`close`/
   `sync`/`attach`/`detach` 是控制面，写 `audit_events`/状态，不写动作账本，也不经过
   dispatcher 的执行队列。
@@ -286,14 +321,17 @@ flowchart TB
 erDiagram
     companies ||--o{ c2_providers : owns
     companies ||--o{ webshell_connections : owns
-    companies ||--o{ c2_listeners : mirrors
+    companies ||--o{ c2_listeners : owns
+    companies ||--o{ c2_payloads : owns
     companies ||--o{ postex_sessions : owns
     companies ||--o{ postex_actions : snapshots
     assets ||--o{ postex_sessions : targets
     assets ||--o{ postex_actions : snapshots
     webshell_connections ||--o{ postex_sessions : provides
     c2_providers ||--o{ postex_sessions : hosts
-    c2_providers ||--o{ c2_listeners : mirrors
+    c2_providers ||--o{ c2_listeners : manages
+    c2_providers ||--o{ c2_payloads : generates
+    c2_listeners ||--o{ c2_payloads : binds
     postex_sessions ||--o{ postex_actions : records
     postex_sessions ||--o{ postex_artifacts : produces
     postex_actions ||--o{ postex_artifacts : attaches
@@ -304,9 +342,10 @@ erDiagram
 
 ### 4.2 表设计
 
-目标迁移：下一个空闲编号；`db/migrations/0092_postex_plane.sql` 是访问面主表，
-`db/migrations/0103_c2_listeners.sql` 追加只读 listener 镜像。迁移必须追加，不能插入
-旧编号；实际提交可以拆小步。本节给出表、约束与索引的完整目标形态。
+访问面主表在 `db/migrations/0092_postex_plane.sql`，listener 表在
+`db/migrations/0103_c2_listeners.sql`，listener 控制面与 payload 目录在
+`db/migrations/0116_c2_control_plane.sql`。迁移必须追加，不能插入旧编号。本节给出
+表、约束与索引的完整目标形态。
 
 #### 4.2.1 Sliver C2 服务器（`c2_providers`）
 
@@ -346,7 +385,7 @@ CREATE INDEX c2_providers_company_status
 `endpoint` 是平台基础设施，不是目标资产。它需要独立的 allowlist/SSRF 防护，
 不能复用公司 target gate，也不能允许普通 operator 填写。
 
-#### 4.2.1.1 Sliver Listener 只读镜像（`c2_listeners`）
+#### 4.2.1.1 Sliver Listener 管理与同步（`c2_listeners`）
 
 ```sql
 CREATE TABLE c2_listeners (
@@ -360,8 +399,14 @@ CREATE TABLE c2_listeners (
     port            INT CHECK (port IS NULL OR port BETWEEN 1 AND 65535),
     domains         TEXT[] NOT NULL DEFAULT '{}',
     profile_name    TEXT NOT NULL DEFAULT '',
+    host            TEXT NOT NULL DEFAULT '',
+    label           TEXT NOT NULL DEFAULT '',
+    started_by      TEXT NOT NULL DEFAULT '',
+    stopped_by      TEXT NOT NULL DEFAULT '',
+    stopped_at      TIMESTAMPTZ,
+    spec            JSONB NOT NULL DEFAULT '{}'::jsonb,
     status          TEXT NOT NULL DEFAULT 'online'
-                      CHECK (status IN ('online','stale')),
+                      CHECK (status IN ('online','stale','stopped')),
     first_seen_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_synced_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -372,10 +417,81 @@ CREATE TABLE c2_listeners (
 );
 ```
 
-`c2_listeners` 只由 Sync 的 `GetJobs` 快照写入：同一 `provider_id + external_job_id`
-upsert；本次快照未出现的旧行标 `stale`，不物理删除。它不接受 Start/Kill，
-也不保存 payload。`status` 只表达镜像新鲜度，不是 listener 的真实运行状态；UI 用
-`Current`/`Stale` 展示，避免把镜像状态误读成 listener 在线状态。
+`c2_listeners` 有两条写入路径：
+
+- **同步**：Sync 调 `GetJobs`，同一 `provider_id + external_job_id` upsert 为
+  `online`；本次快照未出现的 `online` 行标 `stale`，不物理删除；`stopped` 行保持
+  `stopped`，直到重新出现或重新 Start。
+- **启停**：Start*Listener 成功后 upsert 并记录 `started_by`/`spec`；Stop 调
+  `KillJob` 成功后标 `stopped` 并记录 `stopped_by`/`stopped_at`。
+
+`status` 表达 Suncrow 观察到的 job 状态（`online`/`stale`/`stopped`）。`online`
+只代表 Start 或 GetJobs 成功，不保证每个已连接 implant 仍在线。**Stop Listener 只
+停止监听 job，不杀已有 implant，也不结束已有会话**。`host`/`label`/`spec` 是
+Suncrow 侧元数据，Sliver `GetJobs` 不提供 host；UI 用 `Current`/`Stale`/`Stopped`
+展示，避免误读。
+
+#### 4.2.1.2 Sliver Payload 目录（`c2_payloads`）
+
+```sql
+CREATE TABLE c2_payloads (
+    id                       BIGSERIAL PRIMARY KEY,
+    company_id               BIGINT NOT NULL REFERENCES companies(id) ON DELETE RESTRICT,
+    provider_id              BIGINT NOT NULL REFERENCES c2_providers(id) ON DELETE CASCADE,
+    listener_id              BIGINT REFERENCES c2_listeners(id) ON DELETE SET NULL,
+    name                     TEXT NOT NULL,
+    implant_build_id         TEXT NOT NULL DEFAULT '',
+    filename                 TEXT NOT NULL,
+    format                   TEXT NOT NULL,
+    os                       TEXT NOT NULL,
+    arch                     TEXT NOT NULL,
+    is_beacon                BOOLEAN NOT NULL DEFAULT TRUE,
+    beacon_interval_seconds  INT NOT NULL DEFAULT 0 CHECK (beacon_interval_seconds >= 0),
+    beacon_jitter_percent    INT NOT NULL DEFAULT 0 CHECK (beacon_jitter_percent BETWEEN 0 AND 100),
+    c2_url                   TEXT NOT NULL,
+    size_bytes               BIGINT NOT NULL CHECK (size_bytes > 0),
+    sha256                   TEXT NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    storage_uri              TEXT NOT NULL,
+    config                   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_by               TEXT NOT NULL DEFAULT '',
+    created_by_user_id       BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    source                   TEXT NOT NULL DEFAULT 'human' CHECK (source IN ('human','ai')),
+    task_id                  BIGINT REFERENCES tasks(id) ON DELETE SET NULL,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+    deleted_at               TIMESTAMPTZ,
+    deleted_by               TEXT NOT NULL DEFAULT ''
+);
+
+CREATE UNIQUE INDEX c2_payloads_provider_name_active_uq
+    ON c2_payloads (provider_id, lower(name))
+    WHERE deleted_at IS NULL;
+CREATE INDEX c2_payloads_company_created
+    ON c2_payloads (company_id, created_at DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX c2_payloads_provider_created
+    ON c2_payloads (provider_id, created_at DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX c2_payloads_sha256 ON c2_payloads (sha256);
+```
+
+约束与存储语义：
+
+- `company_id` 必须等于 provider 的公司；`listener_id` 可空，非空时必须与 provider
+  同公司。`source` 区分 `human`/`ai`，`task_id` 与 `created_by_user_id` 保留发起归属。
+- payload 名称匹配 `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`，同一 provider 的活跃 payload
+  不可重名；删除后可重建。默认 `is_beacon=true`、interval 60 秒、jitter 0；
+  interactive 清零 timing。
+- 生成结果上限 **32 MiB**，由服务、Sliver adapter 和 blob store 三层校验；
+  `sha256` 为 64 位小写十六进制，`size_bytes` 必须与实际二进制一致。
+- 二进制不存 PostgreSQL，写入
+  `<data>/c2-payloads/blobs/<sha256 前两位>/<sha256>.bin`，临时文件在
+  `<data>/c2-payloads/.staging/`；目录 `0700`、文件创建权限 `0600`，按内容寻址去重。
+- `storage_uri` 仅服务端使用（形如 `local:<sha256>`），JSON 编码为 `json:"-"`，
+  不出现在 API、Agent 工具、SSE 或审计中。
+- 删除先把元数据行软删（`deleted_at`/`deleted_by`），再统计同一 `storage_uri` 的 live
+  引用；只有最后一个引用消失才 unlink blob。已暂存到会话的 artifact/action 行保持
+  不变。中断删除或崩溃可能留下无引用 blob，当前没有自动孤儿 Blob GC，按运维流程核对清理。
 
 #### 4.2.2 WebShell 连接
 
@@ -1209,6 +1325,11 @@ type C2 interface {
     Kind() string
     Health(ctx context.Context) (Health, error)
     Sync(ctx context.Context) (SyncResult, error)
+    SyncListeners(ctx context.Context) ([]db.C2ListenerSnapshot, error)
+    StartListener(ctx context.Context, spec C2ListenerSpec) (db.C2ListenerSnapshot, error)
+    StopListener(ctx context.Context, externalJobID string) error
+    GeneratePayload(ctx context.Context, spec C2PayloadSpec) (C2GeneratedPayload, error)
+    DeletePayloadBuild(ctx context.Context, name string) error
 }
 
 type InteractiveC2 interface {
@@ -1287,6 +1408,8 @@ type Service struct {
     Interceptor      *intercept.Interceptor
     WebShell         WebshellTransport
     C2               C2
+    C2Locks          *KeyedMutex
+    Payloads         *C2PayloadStore
     WebShellLifecycle WebshellLifecycle
     Egress           TaskEgress // nil => task_egress disabled
     Artifacts        ArtifactStore
@@ -1300,8 +1423,27 @@ func (s *Service) Preview(ctx context.Context, req PreviewRequest) (PreviewResul
 func (s *Service) Attach(ctx context.Context, sessionID, assetID int64, actor, note string) error
 func (s *Service) Detach(ctx context.Context, sessionID int64, actor string) error
 func (s *Service) CloseSession(ctx context.Context, sessionID int64, actor string, force bool) error
+func (s *Service) CreateC2Listener(ctx context.Context, req C2ListenerRequest) (*db.C2Listener, error)
+func (s *Service) StopC2Listener(ctx context.Context, listenerID int64, actor string) (*db.C2Listener, error)
+func (s *Service) GenerateC2Payload(ctx context.Context, req C2PayloadRequest) (*db.C2Payload, error)
+func (s *Service) DeleteC2Payload(ctx context.Context, payloadID int64, actor string) (*db.C2Payload, error)
+func (s *Service) OpenC2Payload(ctx context.Context, payloadID int64) (*db.C2Payload, io.ReadCloser, error)
 func (s *Service) WaitAction(ctx context.Context, actionID int64) (*Action, error)
 ```
+
+`C2` 方法在实现时接收 `C2Target`（由 Service 从 sealed provider credential 解密并只在
+内存中传给 adapter）。listener/payload 控制面直接调用 adapter，不经过 dispatcher，
+但先过权限、公司/task scope 和 provider 状态校验：
+
+- 同一 provider 的 Start/Stop/Generate/Delete 通过 `C2Locks` 串行化；payload 生成是
+  编译类长操作，面板到 adapter 的调用最多等待 10 分钟，并限制输出 32 MiB。
+- Start/Generate 要求 provider `healthy`；Stop/Delete 允许 `degraded`/`unknown` 的
+  非 disabled provider，便于排障和清理，但 adapter 必须可达。
+- `C2PayloadStore` 位于 `postex/c2_payloads.go`：内容寻址写入文件、通过 `db` 维护
+  `c2_payloads` 元数据、软删并做 live 引用计数；`StorageURI` 不离开该存储层。
+- 生成失败或入库失败会尽力 `DeletePayloadBuild` 清理 Sliver build；暂存到会话则由
+  `access_upload`/`access_c2_payload_stage` 复用 `ArtifactStore`，创建 L4 `upload`
+  动作并交由 dispatcher 执行。
 
 `Attach`/`Detach` 只接受 C2 session；WebShell 传入直接 422，改资产走 connection
 编辑。`Attach` 先尝试 `identity_match`；失败时只有 `SystemAdmin` 能带 `note` 走
@@ -1647,11 +1789,12 @@ WHERE status='pending'
 
 ### 5.5 REST API
 
-统一用 `/api/access` 承接会话和动作；`/api/webshell`、`/api/c2` 只做配置和 provider 管理。
+统一用 `/api/access` 承接会话和动作；`/api/webshell`、`/api/c2` 承接 WebShell 连接、
+C2 服务器配置以及 listener/payload 控制面。
 
-下表 `Operate` 按会话类型判定：WebShell 用 `Operate`，C2 用 `C2Operate`（上线前仅
-`SystemAdmin`）；查看类接口统一 `View`。C2 的归属确认/解除也是 C2 写操作，不能只用
-`Operate`。
+下表 `Operate` 按会话类型判定：WebShell 用 `Operate`，C2 用 `C2Operate`（当前内置
+角色中只有 `admin` 持有 `C2Operate`）；查看类接口统一 `View`。C2 的归属确认/解除也是
+C2 写操作，不能只用 `Operate`。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
@@ -1676,15 +1819,25 @@ WHERE status='pending'
 | GET/POST/PATCH/DELETE | `/api/webshell/connections...` | `Operate`/`SystemAdmin` | 连接 CRUD；DELETE 实际是 revoke（软删除）；`transport` 只允许 direct/task_egress；task_egress 需功能开关 |
 | POST | `/api/webshell/connections/{id}/probe` | `Operate` | 探活；必须带 `task_id`，connection.asset_id 非空且已入任务 scope、身份匹配；task_egress 另需 reservation；写 audit |
 | GET/POST/PATCH/DELETE | `/api/c2/providers...` | `SystemAdmin` | C2 服务器配置；DELETE 实际是 disable（软删除） |
-| GET | `/api/c2/listeners` | `SystemAdmin` | Sliver Listener 只读镜像；支持 company/provider/status/limit 过滤；不提供 Start/Kill |
 | POST | `/api/c2/providers/{id}/test` | `SystemAdmin` | 健康检查/版本探测；不导入会话；`disabled` 时 409；写 audit |
-| POST | `/api/c2/providers/{id}/sync` | `SystemAdmin` | 手动同步会话与 Listener 镜像；provider `disabled` 或 `c2.enabled=false` 时 409；写 audit |
+| POST | `/api/c2/providers/{id}/sync` | `SystemAdmin` | 手动同步会话与 Listener 快照；provider `disabled` 或 `c2.enabled=false` 时 409；写 audit |
 | POST | `/api/c2/providers/{id}/enable` | `SystemAdmin` | 解除 disable（`disabled` → `unknown`）；不会直接标记 healthy，随后必须 Test + Sync |
+| GET | `/api/c2/listeners` | `C2Operate` | Listener 清单；支持 company/provider/status/limit 过滤；返回 `online`/`stale`/`stopped` |
+| POST | `/api/c2/providers/{id}/listeners` | `C2Operate` | 在 healthy provider 上启动 Sliver listener；HTTP/HTTPS 默认启用 OTP；校验公司 scope，写 audit |
+| POST | `/api/c2/listeners/{id}/stop` | `SystemAdmin` | 停止 listener job（`KillJob`）；不杀已有 implant、不结束已有会话；写 audit |
+| GET | `/api/c2/payloads` | `C2Operate` | Payload 元数据列表；支持 company/provider/listener/limit 过滤；不返回二进制或 `StorageURI` |
+| POST | `/api/c2/providers/{id}/payloads` | `C2Operate` | 在 healthy provider 上生成 payload（默认 beacon；≤32 MiB；指定 listener 时必须为 `online`）；写 audit |
+| GET | `/api/c2/payloads/{id}` | `C2Operate` | Payload 元数据；不返回二进制或 `StorageURI` |
+| GET | `/api/c2/payloads/{id}/download` | `C2Operate` | 下载二进制，返回 attachment/`nosniff`/`Content-Length`，写下载 audit |
+| DELETE | `/api/c2/payloads/{id}` | `SystemAdmin` | 删除 Sliver build 并软删元数据；无 live 引用时删除 blob；不改写已暂存 artifact/动作历史；写 audit |
 
-没有 `/api/c2/payloads`。Listener 只有只读镜像，不提供 Start/Kill；payload 生成和分发
-仍用 Sliver 客户端。
+`c2.enabled=false` 时，`SystemAdmin` 仍可读取 C2 配置和 listener/payload 元数据、执行
+只读 `Test`，但 `Sync`、listener/payload 写操作和 payload 下载返回 409；普通用户的 C2
+入口隐藏，非管理员读请求也按现有开关规则隐藏。`access.enabled=false` 时，非
+`SystemAdmin` 的 Access/C2 读取返回 404/403，`SystemAdmin` 只能读取配置与历史元数据，
+listener/payload 写操作和下载返回 409。
 
-`c2.enabled=false` 时，`GET /api/access/sessions` 和 Overview 聚合对非 `SystemAdmin`
+`c2.enabled=false` 时，`GET /api/access/sessions` 和访问概览聚合对非 `SystemAdmin`
 过滤 `kind='c2'`；非 `SystemAdmin` 访问 C2 的详情、action 时间线、artifact 列表和
 SSE 事件也返回 404/403。SystemAdmin 可读历史但不能执行 C2 动作。不能只靠前端隐藏
 行，也不能只过滤列表。
@@ -1830,6 +1983,12 @@ SSE 只推摘要；完整输出走 action/artifact。
 | `access_get` | 会话详情 + 最近动作 | 所有执行 Agent；无 |
 | `access_exec` | 执行命令 | Worker / Pentest；仅精确 L1/L2 白名单免审批，复合命令 L4+ |
 | `access_c2_task` | C2 原生任务：`ps`、`pwd`、`cd`、`terminate_process`、`kill_implant`、`reconfigure` | Worker / Pentest；按任务类型 L2–L5 分级/审批；仅 C2 会话 |
+| `access_c2_list` | 列出任务已批准公司范围内的 C2 服务器、Listener、Payload 元数据 | Auto / Worker / Pentest；发起人需 `C2Operate`；只读、无审批；不返回凭据、二进制或 `StorageURI` |
+| `access_c2_listener_start` | 在健康的 C2 服务器上启动 Sliver Listener | Worker / Pentest；发起人需 `C2Operate`；任务公司 scope；写 audit；HTTP/HTTPS 默认 OTP |
+| `access_c2_listener_stop` | 停止 Listener job | Worker / Pentest；发起人需 `C2Operate` + `SystemAdmin`；任务公司 scope；写 audit；不 Kill 已有 Implant/Session |
+| `access_c2_payload_generate` | 生成 Payload 并登记到 Suncrow Payload 目录 | Worker / Pentest；发起人需 `C2Operate`；Provider 必须 healthy；指定 Listener 时必须 `online`；默认 Beacon；≤32 MiB；写 audit |
+| `access_c2_payload_delete` | 删除 Payload 目录记录与 Sliver build | Worker / Pentest；发起人需 `C2Operate` + `SystemAdmin`；任务公司 scope；写 audit；不删除已暂存的 artifact 和动作历史 |
+| `access_c2_payload_stage` | 把已生成 Payload 写入会话 artifact 并提交上传动作 | Worker / Pentest；发起人需 `C2Operate`；复用 Artifact Store、任务 scope、L4 上传审批和 Action Ledger |
 | `access_file_list` | 列目录 | Worker / Pentest；L2 |
 | `access_file_read` | 读文件 | Worker / Pentest；L3 审批 |
 | `access_file_write` | 写文件 | 不默认绑定；管理员显式勾选，L4 审批 |
@@ -1855,32 +2014,60 @@ SSE 只推摘要；完整输出走 action/artifact。
 - `access_c2_task` 只接受 C2 会话；WebShell 会话应使用 `access_exec` / 文件工具。
   其 `cd`、`terminate_process`、`reconfigure` 参数在工具层与服务层双重校验，并复用
   `SendTask` 的风险分级、审批、账本与 `WaitAction`；`kill_implant` 额外要求 `SystemAdmin`。
+- C2 控制工具默认绑定不替代权限校验：`access_c2_list`、`access_c2_listener_start`、
+  `access_c2_payload_generate` 和 `access_c2_payload_stage` 在运行时要求任务发起人持有
+  `C2Operate`；`access_c2_listener_stop` 和 `access_c2_payload_delete` 还要求
+  `SystemAdmin`。当前内置角色中只有 `admin` 同时持有这两个权限，`operator` 不能通过
+  Agent 工具绕过 C2 权限边界。
+- C2 控制工具先校验 `task_id` 对应的已批准公司 scope、Provider 归属和健康状态；
+  `access_c2_list` 只返回任务可见公司的数据；指定 Listener 生成 Payload 时必须属于
+  同一 Provider/公司且状态为 `online`。`c2.enabled=false` 时所有 C2 控制工具 fail closed。
+- Listener/Payload 生命周期是控制面操作，写 `audit_events`，不写 `postex_actions`；
+  `access_c2_payload_stage` 在暂存后提交的 upload 动作才进入 `postex_actions`、L4 审批
+  和 Action Ledger。Agent 提交的上传同样受 `requester != approver` 约束，且 `access_upload`
+  仍不默认绑定。
+- `access_c2_listener_stop` 只停止 Sliver listener job，不终止已有 Implant/Session；
+  C2 目标终止仍只能走 `access_c2_task(kill_implant)` 的审批动作路径。
+  `access_c2_payload_delete` 是目录软删除，不删除已暂存到会话的 artifact，也不改写历史动作。
+- 控制工具返回和审计只含元数据：不得返回或记录 Payload 二进制、`StorageURI`、Sliver
+  operator token、mTLS 私钥或 Provider 凭据；`reason` 只用于审计说明。
 - 工具描述加 untrusted-output note（复用 `mcpUntrustedNote`）。
 - 输出超过阈值返回 `truncated=true` + `artifact_id`。
 - 连接管理（`manage_webshell`）和 provider 管理不注册给任何 Agent。
 - 后台周期同步由 singleton role `c2-sync-scheduler` 执行，默认每 60 秒、最小 10 秒
   （`SUNCROW_C2_SYNC_INTERVAL`，设为 `0`/`off`/`false` 可关闭）；仅当 Access/C2
-  开关均开启且 provider 非 `disabled`、credential 已配置时同步。C2 server 配置、
-  Test/Sync、listener/payload 生命周期仍只由 `SystemAdmin` 界面/API 和 Sliver 自身管理。
+  开关均开启且 provider 非 `disabled`、credential 已配置时同步。C2 服务器配置、
+  Test/Sync、Disable/Enable 仍只由 `SystemAdmin` 界面/API 管理；Listener/Payload
+  生命周期由下表的权限边界控制，Sliver 仍负责实际 RPC 执行。
 
 ### 5.8 权限映射
 
-P1/P2 可以复用现有能力；C2 写操作在 P4 前必须新增 `C2Operate`（或暂时只允许
-`SystemAdmin`），不能把“能跑扫描”的 `Operate` 直接当成 C2 写权限：
+`C2Operate` 已实现并与 `Operate` 分离，不能把“能跑扫描”的 `Operate` 当成 C2 写权限。
+当前内置角色映射中只有 `admin` 持有 `C2Operate`；`operator` 没有 C2 操作权限，
+`viewer` 只有只读权限。Agent 工具绑定只控制工具是否暴露，执行时仍按任务发起人的当前角色
+重新校验：
 
 | 操作 | 权限 |
 | --- | --- |
 | 查看会话/动作/产物 | `View` |
-| WebShell 建连接、探活、执行 L1/L2、文件读、正常关闭 | `Operate` |
+| WebShell 建连接、探活、执行 L1/L2、文件操作、正常关闭 | `Operate`（文件写/上传另需 L4 审批） |
 | C2 会话查看 | `View` |
-| C2 执行/文件/任务（P4） | `C2Operate`；未上线前仅 `SystemAdmin` |
+| C2 会话执行/文件/任务、归属确认与解除 | `C2Operate`；`kill_implant` 另需 `SystemAdmin` |
+| Listener 列表/启动、Payload 列表/详情/生成/下载 | `C2Operate` |
+| Listener 停止、Payload 删除 | `SystemAdmin`（AI 工具同时要求 `C2Operate`） |
+| C2 服务器配置、Test/Sync、Disable/Enable | `SystemAdmin` |
 | 批准 L3/L4 动作 | `ApproveTask` |
 | 批准 L5 例外、unknown 对账、策略变更 | `ApprovePolicy` |
-| C2 服务器配置、WebShell `tls_mode=insecure`、`transport=task_egress`、`allow_unlisted_port`、C2 kill、WebShell force-close | `SystemAdmin` |
+| WebShell `tls_mode=insecure`、`transport=task_egress`、`allow_unlisted_port`、C2 kill、WebShell force-close | `SystemAdmin` |
 | 用户/角色管理 | `UserAdmin` |
 
 附加规则：
 
+- Listener Stop 只停止监听 job，不等同于 Kill Implant；Payload Delete 只软删目录和
+  Sliver build，不等同于删除已暂存 artifact/动作记录。
+- Listener Start 与 Payload Generate 要求 Provider 状态为 `healthy`；Provider `degraded`
+  时只能执行仍可达的清理操作（如 Stop/Delete），不可创建新资源。Provider `disabled`
+  或 `c2.enabled=false` 时拒绝写操作。
 - L4/L5 的动作，requester 不能批准自己的请求（`requester != approver`）。
 - L5 需要 `ApprovePolicy` + 明确原因 + typed confirmation；单人 operator 不能放行。
 - `Resolve unknown` 同样要求 `requester != resolver`；动作由 system 产生
@@ -2084,14 +2271,19 @@ P1 只做 panel-direct WebShell：
 
 ### 7.1 范围
 
-P4 只接 Sliver，而且只接已有会话：
+P4 只接 Sliver，并闭环 Sliver 控制面和已有会话：
 
-- C2 服务器配置 + 健康检查。
-- 同步 session/beacon；只读镜像 `GetJobs`；不建 listener、不生成 payload。
+- C2 服务器配置 + 健康检查 + 会话/Listener 同步。
+- Listener 生命周期：Start `mtls`/`http`/`https`/`dns`/`wg`，`GetJobs` 同步，
+  `KillJob` 停止；状态区分 `online`/`stale`/`stopped`。
+- Payload 生命周期：`Generate`（默认 Beacon）、元数据目录、下载、删除
+  （`DeleteImplantBuild` + 目录软删）；单个 Payload ≤32 MiB。
 - beacon 任务入队/轮询（默认）。
 - interactive session 执行（补充）。
 - 文件上传/下载。
-- C2 UI（服务器、会话、任务）。
+- C2 UI（会话、监听器、Payload、C2 服务器四个 tab）。
+- AI 闭环：发现 Provider/Listener/Payload → 启动/停止 Listener → 生成/查询/下载/删除
+  Payload → 暂存并上传到已归属会话 → 执行动作/审批/审计。
 
 P4 的 C2 能力只承诺：`exec`、`file_list`、`download`、`upload`、
 `ps`/`pwd`/`cd`、`terminate_process`、`kill_implant`、`reconfigure`。
@@ -2099,14 +2291,18 @@ P4 的 C2 能力只承诺：`exec`、`file_list`、`download`、`upload`、
 后续显式实现并补充测试；不要因为 WebShell P2 支持这些 action，就假设 Sliver 同路径
 可用。WebShell 与 C2 的能力差异由服务端 capability 校验，不靠 UI 隐藏。
 
-不做其他 C2 provider、原生 beacon、listener 管理、payload、pivot/SOCKS。
-Listener 只读镜像不是管理能力。
+不做其他 C2 provider、原生 beacon、pivot/SOCKS、`portfwd`/`rportfwd` 或 Sliver
+client 旁路。C2 仍然**没有 Close**：目标终止只走 `kill_implant` 审批动作。
+Listener Stop 是基础设施动作，只停止监听 job，不杀已有 Implant/Session。
 
 ### 7.2 Sliver 适配器映射
 
 Sliver 的 gRPC 服务覆盖：
 
 - `GetSessions`、`GetBeacons`、`GetJobs`
+- `StartMTLSListener`、`StartHTTPListener`、`StartHTTPSListener`、`StartDNSListener`、
+  `StartWGListener`、`KillJob`
+- `Generate`、`DeleteImplantBuild`
 - `Ps`、`Ls`、`Pwd`、`Cd`、`Download`、`Upload`、`Terminate`、`Kill`、`Reconfigure`
 - `GetBeaconTasks`、`GetBeaconTaskContent`、`CancelBeaconTask`
 
@@ -2117,7 +2313,8 @@ Sliver 的 gRPC 服务覆盖：
 | `c2_providers.credential` | operator mTLS cert/key/CA + gRPC operator token（sealed） |
 | `postex_sessions`（interactive） | `GetSessions` |
 | `postex_sessions`（beacon） | `GetBeacons` |
-| `c2_listeners`（只读镜像） | `GetJobs` |
+| `c2_listeners`（同步 + 生命周期） | `GetJobs` 快照 + `Start*Listener` + `KillJob`；本地保存 `host`/`label`/`started_by`/`stopped_by`/`spec` |
+| `c2_payloads`（元数据目录） | `Generate` + `DeleteImplantBuild`；二进制写入 Suncrow 内容寻址 Payload Store |
 | `postex_actions`（`exec`，interactive） | session 执行 RPC（流式） |
 | `postex_actions`（`exec`，beacon） | beacon task 入队 + 结果轮询 |
 | `postex_actions`（`file_list`/`download`/`upload`，interactive） | `Ls`/`Download`/`Upload`（流式） |
@@ -2155,8 +2352,9 @@ Sliver `Session`/`Beacon` 对象没有 `internal_ip`/`external_ip`/`listener_nam
 所有 Sliver 动作写 `network_path='provider'`，不写 egress 快照；Sliver 的出站不能算作
 Access 的 `task_egress`。
 
-`listener_name` 实际取自 Sliver `ActiveC2`，只用于展示。`c2_listeners` 只镜像
-`GetJobs` 的 Job 元数据，二者不强行关联；会话仍以 `ActiveC2` 显示为准。
+`listener_name` 实际取自 Sliver `ActiveC2`，只用于展示。`c2_listeners` 同步
+`GetJobs` 的 Job 元数据并叠加 Suncrow 生命周期，二者不强行关联；会话仍以 `ActiveC2`
+显示为准。
 
 | Sliver `Job` 字段 | Suncrow 落点 | 说明 |
 | --- | --- | --- |
@@ -2165,6 +2363,13 @@ Access 的 `task_egress`。
 | `Protocol`/`Port` | `protocol`/`port` | 仅展示；不用于目标授权 |
 | `Domains` | `domains` | 仅展示 |
 | `ProfileName` | `profile_name` | 仅展示 |
+
+`host`、`label`、`started_by`、`stopped_by`、`stopped_at`、`spec` 是 Suncrow 侧字段：
+`GetJobs` 不返回这些信息，启动 Listener 时由规范化后的请求写入，后续同步保留；同步成功后
+未出现在 `GetJobs` 的 online Listener 标为 `stale`，显式 Stop 的 Listener 保持
+`stopped`，除非 Sliver 再次返回同一 job。Payload 的 `name`、`os`、`arch`、`format`、
+Beacon 参数、`c2_url`、大小和 SHA-256 来自 `Generate` 请求与返回，二进制不进入
+PostgreSQL 或审计。
 
 `Kill`（结束 implant）和 `Reconfigure`（改 beacon 参数）都会影响目标，必须写
 `postex_actions`：`action='task'`，`provider_task_type='kill_implant'` /
@@ -2181,9 +2386,9 @@ session 状态。Kill 是排队任务，不是抢占式断开：同会话已经�
 
 注意：
 
-- Sliver 是 GPLv3。**P4 入场前必须通过法务 gate**：默认把 adapter 作为独立进程，
-  主进程只走内部 API；只有在法务确认“生成的 protobuf stub 可以链接”后，才允许把
-  Sliver 客户端代码放进主进程。该边界在 P4 前冻结，不把返工留到实现阶段。
+- Sliver 是 GPLv3。当前把 adapter 作为独立进程，主进程只走内部 API；只有在法务确认
+  “生成的 protobuf stub 可以链接”后，才允许把 Sliver 客户端代码放进主进程。
+  独立 adapter 边界已冻结，不在后续变更中突破。
 - provider 凭据用 mTLS 文件，不要用“用户名密码”硬编码。
 - 只读同步可以高频；写操作必须走 Suncrow 审批。
 
@@ -2192,8 +2397,9 @@ session 状态。Kill 是排队任务，不是抢占式断开：同会话已经�
 Sliver server 是**独立、有状态**的 C2 服务。默认 `docker compose` 会在独立容器中
 启动一个本地 `sliver-server`（固定 Sliver 版本、独立数据卷）和 `sliver-adapter`，
 并自动把本地服务器注册为一个默认 provider；同时保留外部 Sliver server 接入。
-Suncrow 不把 Sliver 放进 `suncrow` 容器，也不通过 API 管理它的启动、停止、升级、
-listener 或 payload 生命周期；只通过 `GetJobs` 只读镜像 listener 供展示和排障。
+Suncrow 不把 Sliver 放进 `suncrow` 容器，也不通过 API 管理 Sliver 实例/镜像本身的
+启动、停止或升级；但通过 Provider API 管理 Listener 与 Payload 生命周期，由
+`sliver-adapter` 调用 Sliver RPC，并同步 `GetJobs` 结果。
 
 | 形态 | 是否推荐 | 说明 |
 | --- | --- | --- |
@@ -2239,8 +2445,9 @@ listener 或 payload 生命周期；只通过 `GetJobs` 只读镜像 listener �
 - 同一公司的多个项目可以复用同一实例；只有客户要求项目级隔离时才拆实例。
 - Sliver 实例的资源主要随并发 beacon/session、listener 和 loot 增长；不要按公司总数
   预分配长期 VM，按活跃演练池化，结束后归档或销毁。
-- Suncrow 只连 gRPC endpoint；listener/implant 端口由 Sliver 自己管理，Suncrow 不建
-  listener、不生成/分发 payload。
+- Suncrow 只连 gRPC endpoint；listener/implant 的网络端口和进程由 Sliver 管理。
+  Suncrow 通过受控 API 启停 Listener、生成/删除 Payload，并把 Payload 暂存为 artifact
+  后通过已归属会话上传；不直接管理 Sliver 进程或端口绑定。
 - `c2_providers.credential` 只存 sealed mTLS cert/key/CA 和 Sliver operator token；
   证书轮换由运维完成，再通过 UI 更新并写 audit。credential 为空或缺少 token 时
   Test/Sync 直接失败，不允许匿名 gRPC。
@@ -2264,6 +2471,15 @@ listener 或 payload 生命周期；只通过 `GetJobs` 只读镜像 listener �
   等于更换服务器（CA/operator 证书会重新生成），旧 provider 凭据随之失效，必须更新
   或替换。容器由 Compose 的 restart policy 拉起，但 Suncrow 不自动重启、不自动升级
   Sliver 进程。
+- 生成的 Payload 二进制保存在 panel 数据目录的 `data/c2-payloads`（默认容器
+  `/app/data/c2-payloads`，随 `./data:/app/data` 持久化）。目录使用 `0700`，文件以
+  临时文件和 `0600` 创建；`StorageURI` 只存数据库，不进入 API、Agent、SSE、日志或
+  审计。备份必须把 PostgreSQL 中的 `c2_payloads` 元数据与 `data/c2-payloads` 作为同一
+  恢复点处理；只恢复一边会导致目录项与 blob 不一致。该目录不得挂载到 workspace、
+  Skill 或任何 Agent 可读路径；不得暴露给静态文件服务。
+- Payload 存储按 SHA-256 内容寻址，删除先软删元数据，再统计同一 `storage_uri` 的 live
+  引用，只有最后一个引用消失才删除 blob。系统当前不做自动孤儿 blob GC；运维需监控磁盘
+  使用并定期在停写窗口核对/清理无引用的 `data/c2-payloads/blobs`。
 - Suncrow 只把 session 同步进自己的账本；Sliver 自己的 session/history 仍是它的事实源，
   Suncrow 不备份、不迁移。
 - Sliver 不可达或版本不兼容 → provider degraded，新动作 fail closed；不自动重启、
@@ -2278,13 +2494,15 @@ listener 或 payload 生命周期；只通过 `GetJobs` 只读镜像 listener �
 - 空闲实例也有固定开销：进程内存、端口、证书、升级和备份；不能无限堆叠。
 - 如果活跃演练数持续很高，需要实例池/调度和独立 C2 基础设施，这是容量规划问题，
   不是把一个 Sliver server 进程共享给多个公司。
-- Suncrow 不通过 API 管理实例/listener 生命周期，但运维必须维护一份 **C2 instance inventory**：实例 ID、
+- Suncrow 不通过 API 管理 Sliver 实例生命周期，但 Listener 生命周期已通过 Provider API
+  管理。运维仍必须维护一份 **C2 instance inventory**：实例 ID、
   所属公司/演练、endpoint、证书指纹、数据卷、当前 beacon/session 数、RSS、最后清理时间，
   以及 Sliver 侧是否启用 implant HTTP proxy、TCP/named-pipe pivot、SOCKS/portfwd 或
   WireGuard。`c2_providers` 只存控制面 endpoint/凭据，不假装自己是调度器或代理配置中心。
 - 建议的最小容量指标：单实例常驻 RSS、1k beacon 的轮询/任务吞吐、并发 interactive
-  session 数、每轮 sync 耗时、artifact/loot 磁盘增长。超过任一阈值就拆实例或扩磁盘，
-  不要靠把多个公司塞进一个进程解决。
+  session 数、每轮 sync 耗时、Payload 编译的 CPU/内存峰值、artifact/loot 和
+  `data/c2-payloads` 磁盘增长。超过任一阈值就拆实例或扩磁盘，不要靠把多个公司塞进
+  一个进程解决。
 - warm pool 只保留少量**干净、无客户数据**的实例；演练结束先归档数据卷，再销毁实例。
   实例复用前必须清空 Sliver 数据、证书和 loot，不能只换 provider 名称。
 
@@ -2377,21 +2595,77 @@ Suncrow 只展示当前值，不提供“静默修改”。
 `ps/pwd/cd` 也走 `action='task'`：`ps` L2、`pwd` L1、`cd` L2；`cd` 只改变该
 beacon/session 的默认目录，不保证对后续任务永久生效，UI 必须标明这一点。
 
-### 7.5 Listener 只读镜像，不做 listener/payload 管理
+### 7.5 Listener 与 Payload 控制面
 
-- Sync 额外调用 `GetJobs`，把已有 listener/job 镜像到 `c2_listeners`；只用于展示
-  provider、协议、端口、域名、profile 和 job id。
-- 不调用 `StartHTTPListener`/`StartHTTPSListener`/`StartMTLSListener`/`StartWGListener`/`StartDNSListener`。
-- 不调用 `KillJob` 做 listener 管理。
-- 不调用 `Generate`/`ImplantBuilds`/`DeleteImplantBuild`。
-- 不提供 payload 表，也不提供 listener Start/Kill 按钮。
+#### 7.5.1 Listener 生命周期
 
-这不是“能力缺失”，而是边界：Sliver 客户端负责 listener/payload 基础设施和初始
-implant 投递；Suncrow 只读镜像 listener，并对**已有会话**执行动作、审批和取证，
-包含受审计的 `kill_implant`/`reconfigure`，但不创建/分发新的 implant。
+- **同步**：`SyncC2Provider` 在 session 同步成功后额外调用 `GetJobs`，把活动 job
+  upsert 到 `c2_listeners`。同步前先把该 provider 下 `online` 记录置为 `stale`，
+  本次快照仍出现的 job 重新置 `online`；`stopped` 保持 `stopped`，除非 Sliver 再次
+  返回同一个 job。
+- **启动**：`POST /api/c2/providers/{id}/listeners` 或
+  `access_c2_listener_start` 调用对应的 Sliver `Start*Listener`。要求
+  `c2.enabled=true`、Provider `healthy`、协议合法且参数规范化；成功后 upsert
+  `c2_listeners` 并记录 `started_by`/`spec`。未返回 job id 或入库失败时，尽力调用
+  `KillJob` 回滚刚启动的 Listener。
+- **状态**：`online` 表示最近一次 `GetJobs` 可见或刚由 Suncrow 启动；`stale` 表示
+  之前在线但最近同步快照中不可见（可能被外部停止）；`stopped` 表示通过 Suncrow 显式
+  停止。Sliver 仍是活动 job 的事实源。
+- **停止**：`POST /api/c2/listeners/{id}/stop`（`SystemAdmin`）或
+  `access_c2_listener_stop`（`C2Operate` + `SystemAdmin`）调用 `KillJob` 后把本地
+  记录置为 `stopped`。**Stop 只停止监听 job，不杀已有 Implant，不把已有 Session
+  置为 `killed`/`closed`**；已有会话的状态仍由后续同步按真实情况收敛。Stop 失败时
+  不更新本地状态。停止后要恢复监听必须重新 Start，不支持原地 Edit。
+- **协议参数**：支持 `mtls`、`http`、`https`、`dns`、`wg`。HTTP/HTTPS 默认启用
+  OTP，只有显式 `disable_otp=true` 才关闭；`dns` 不承诺 OTP 强制，按当前 Sliver
+  版本行为处理。HTTPS 才允许 ACME；DNS 至少一个域名；WG 的 NPort/KeyPort 默认
+  8888/1337 且必须不同。
+- **健康与降级**：Listener Start 要求 Provider `healthy`；Provider `degraded` 或
+  不可达时拒绝创建新 Listener，也拒绝生成 Payload。Stop/Delete 可在 Provider
+  `degraded` 但 Sliver 仍可达时用于清理；Provider `disabled`、Access 关闭或
+  `c2.enabled=false` 一律拒绝。
+- **同步失败隔离**：`GetJobs` 失败不改变 session 同步结果，`SyncC2Provider` 在
+  summary 中返回 `listener_error`，Provider 仍可保持 healthy；session 动作不受影响，
+  已有 Listener 状态也不会被错误覆盖成 `stale`。
 
-Listener 镜像同步失败不改变 session 同步结果：`SyncC2Provider` 在 summary 中返回
-`listener_error`，provider 仍可保持 healthy；session 动作不受影响。
+#### 7.5.2 Payload 生命周期
+
+- **生成**：`POST /api/c2/providers/{id}/payloads`（`C2Operate`）或
+  `access_c2_payload_generate` 调用 Sliver `Generate`。默认 Beacon 模式
+  （`is_beacon=true`、间隔 60 秒、jitter 0、格式 `executable`）；OS 支持
+  `windows`/`linux`/`darwin`/`freebsd`/`openbsd`，Arch 支持
+  `amd64`/`arm64`/`386`/`arm`，格式支持 `executable`/`shared_lib`/`shellcode`/`service`。
+- **Listener 约束**：指定 `listener_id` 时必须与 Provider/公司一致且状态为 `online`；
+  省略 `c2_url` 时由 Listener 推导，通配地址（`0.0.0.0`/`::`）必须显式填写可达
+  `c2_url`。WG 默认自动分配 peer tunnel IP；显式填写时不得与 Sliver 服务端保留的
+  `100.64.0.1` 冲突，也不得复用同一 Provider 下已有 Payload 的 peer IP。
+- **大小与耗时**：生成结果上限 **32 MiB**（与 artifact 上限一致，保证可暂存上传）；
+  Sliver 编译可能持续数分钟，panel→adapter 调用超时约 10 分钟。失败或超限时尽力
+  调用 `DeleteImplantBuild`；生成成功但入库失败时也会清理 Sliver build。
+- **元数据**：`c2_payloads` 记录公司、Provider、可选 Listener、名称、OS/Arch/格式、
+  Beacon 参数、`c2_url`、`size_bytes`、`sha256`、创建者、`source=human|ai`、`task_id`
+  和软删字段。Payload 名称在 Provider 内不区分大小写唯一，删除后可复用。
+- **二进制**：存放在 `data/c2-payloads/blobs/<sha256前两位>/<sha256>.bin`，采用内容
+  寻址和临时文件原子链接。API、Agent、SSE、审计和错误响应永远不返回二进制正文或
+  `StorageURI`；只有独立下载接口流式返回附件。
+- **下载**：`GET /api/c2/payloads/{id}/download` 要求 `C2Operate`，且 Access/C2
+  均启用；响应使用 `application/octet-stream`、`Content-Disposition: attachment`、
+  `X-Content-Type-Options: nosniff` 和 `Content-Length`，并写
+  `c2.payload.downloaded` audit（仅元数据）。
+- **删除**：`DELETE /api/c2/payloads/{id}`（`SystemAdmin`）或
+  `access_c2_payload_delete`（`C2Operate` + `SystemAdmin`）先尽力删除 Sliver build
+  （NotFound 视为已删），再软删 `c2_payloads` 元数据；随后统计同一 `storage_uri` 的
+  live 引用，只有最后一个引用消失才 unlink blob。删除 Payload 不影响已经暂存到会话的
+  `postex_artifacts`、`postex_actions`、审批和审计历史。系统不做自动孤儿 blob GC。
+- **AI 暂存与分发**：`access_c2_payload_stage`（或显式绑定后的
+  `access_upload(payload_id=...)`）把 Payload 复制到会话 artifact store，校验 SHA-256
+  与大小上限，然后提交普通 `upload` 动作。该动作必须经过归属/任务/公司 scope 校验、
+  L4 上传审批和 Action Ledger；Agent 不能指定 `task_id`、Provider 地址或绕过
+  `requester != approver`。暂存动作的 approval 卡片只显示行为、目标、hash/size 和
+  reason，不显示二进制正文。
+- **控制面审计**：Listener/Payload 的启动、停止、生成、暂存、下载、删除属于控制面，
+  写 `audit_events`，不写 `postex_actions`；只有真正对目标执行的 upload/exec/task
+  才进入动作账本。
 
 ### 7.6 C2 出站的限制
 
@@ -2417,7 +2691,7 @@ WebShell 的**网络可达性层**，但不是 Access Plane 的执行层，也�
 | --- | --- | --- |
 | WebShell 直连 | 否 | P1 默认；`GateRenderedURL` + `PinnedDialerDirect`，保留 dial-time IP pin |
 | WebShell 经内网代理 | 可选 | `transport=task_egress`；复用本任务 execution preflight 产生的 panel-local reservation + tunnel；P5 才启用 |
-| C2 / Sliver | 否 | Sliver server/listener 自己出站；Suncrow 只同步已有会话 |
+| C2 / Sliver | 否 | Sliver server/listener 自己出站；Suncrow 通过控制面管理 Listener/Payload 并同步已有会话，不接管 Sliver 的出站链路 |
 | target-side pivot | 否 | 现有内网代理是操作员部署的节点，不是被控主机上的 SOCKS/portfwd |
 
 实际流程：
@@ -2558,7 +2832,7 @@ G9. network_path 出口可用?
 
 - 不执行、不排队、不重试。
 - 如果动作已创建，写 `postex_actions.status=denied` + reason。
-- 即使动作没有创建，也要写 `audit_events`（`postex.action.denied`）；否则无法解释
+- 即使动作没有创建，也要写 `audit_events`（`access.action.denied`）；否则无法解释
   “为什么这次点击没有产生动作”。
 
 `task_egress` 必须同时通过 G6 和 G9：公司授权覆盖目标，且 reservation 的冻结 scope
@@ -2717,25 +2991,27 @@ C2 出站：见 7.6，不宣称 dial-time pin。
 ### 8.7 审计与证据
 
 每个执行类动作至少写 `postex_actions` 和 `audit_events`；`probe`/`close`/`sync`/
-`attach`/`detach` 是控制面，只写 audit/状态，不写动作账本。产物、finding 引用和
-activity 按需写：
+`attach`/`detach` 以及 Listener/Payload 控制面操作只写 audit/状态，不写动作账本。
+`access_c2_payload_stage` 会先写 `c2.payload.staged` audit，再提交受审批保护的
+`upload` 动作进入 `postex_actions`。产物、finding 引用和 activity 按需写：
 
 - `postex_actions`：业务证据（append-only）。
-- `audit_events`：生命周期/权限/配置变更、下载、审批。
+- `audit_events`：生命周期/权限/配置变更、Listener/Payload 控制面、下载、审批。
 - `postex_artifacts`：文件/大输出。
 - `finding_postex_actions`：报告引用。
 - `activity`：任务转录里的 compact 事件。
 
-建议的 audit action 名称：
+当前使用的 audit action 名称：
 
 ```text
-postex.provider.create / update / disable / sync
-postex.connection.create / update / revoke / probe
-postex.session.attach / detach / close / kill
-postex.session.reopened / target_changed / route_changed
-postex.action.queued / denied / unknown / resolved
-postex.artifact.download
-postex.emergency_stop
+access.settings.updated / access.policy_epoch.bumped / access.emergency_stop
+access.action.queued / approved / denied / finished / cancel_requested / unknown_resolved
+access.artifact.uploaded
+webshell.connection.created / updated / revoked / probed
+c2.provider.created / updated / disabled / enabled / test / sync
+c2.listener.started / stopped
+c2.payload.generated / staged / downloaded / deleted
+c2.session.discovered / closed / reopened / killed_reappeared
 ```
 
 审计字段：
@@ -2743,13 +3019,22 @@ postex.emergency_stop
 - `actor_type`/`actor_id`
 - `company_id`/`task_id`/`asset_id`
 - `postex_session_id`/`postex_action_id`/`approval_id`/`risk_tier`
+- `listener_id`/`payload_id`/`artifact_id`/`agent_key`/`source`/`reason`
 - `network_path`/`egress_reservation_id`/`egress_runner_id`/`egress_scope_revision`
 - `action`/`target`
 - `before`/`after`（配置变更）
 - `request_id`/`remote_addr`
 
-`postex.connection.probe` 也要带 `network_path` 和 egress 快照；probe 不写动作账本，
+`webshell.connection.probed` 也要带 `network_path` 和 egress 快照；probe 不写动作账本，
 但必须能从 audit 解释它走了哪条出口、用了哪个 reservation。
+
+C2 控制面审计只保存元数据：Listener 保存 `id`、`provider_id`、`external_job_id`、
+`protocol`、`host`、`port`、`domains`、`status`、`started_by`/`stopped_by` 和规范化
+`spec`；Payload 保存 `id`、`provider_id`、`listener_id`、`name`、`filename`、`os`、
+`arch`、`format`、`is_beacon`、`c2_url`、`size_bytes`、`sha256`、`source` 和
+`task_id`。`c2.payload.staged` 额外记录 `artifact_id`、`session_id`、`path` 和
+`reason`。任何 C2 审计都不能出现 Payload 二进制、`StorageURI`、Sliver operator
+token、mTLS 私钥或 Provider 凭据。
 
 ### 8.8 生命周期、清理与急停
 
@@ -2761,7 +3046,10 @@ postex.emergency_stop
   running/cancelling beacon 只允许一次 `GetBeaconTasks` 只读对账，running interactive 没有
   对账接口，无法确认直接 `unknown`。历史会话和证据保留；重新启用后必须 Sync，不能
   直接把状态改回 `active`。WebShell 不受 `c2.enabled` 影响；全局开关恢复不会自动
-  Enable 单独被 `Disable` 的 C2 服务器。
+  Enable 单独被 `Disable` 的 C2 服务器。关闭期间 Listener Start/Stop、Payload
+  Generate/Delete 和 Payload 下载返回 409；只读元数据仍可供 `SystemAdmin` 排查，
+  `Test` 仍可只读执行（Provider 未 disabled 时）。关闭不会自动 Stop Listener 或
+  Kill Implant。
 - **task_egress 开关**：`access.task_egress.enabled=false` 时，撤销相关 panel-local
   reservation、发 `egress_release`、unregister token；awaiting_approval/queued/
   dispatching 的 task_egress 动作置 `denied`，对应 pending 同步 `denied`，不自动改
@@ -2776,7 +3064,9 @@ postex.emergency_stop
   policy epoch 在同一个数据库事务内写入；随后对未启动动作执行 `denied`，C2 session
   置 `offline`，`CancelAll` 取消本进程内 in-flight WebShell 请求。beacon 的已投递任务
   不会因为急停被标记为已停止，仍按 provider 结果或 `unknown` 收敛。前端要求输入
-  `STOP` 只是防误触，服务端不依赖该文本做授权。
+  `STOP` 只是防误触，服务端不依赖该文本做授权。急停不会自动 Stop Sliver Listener
+  或 Kill Implant；需要清理时先恢复 Access/C2 开关，再由 `SystemAdmin` 显式停止
+  Listener 或提交 `kill_implant` 审批动作。
 - **公司急停**：撤销授权 → 动作立即拒绝；awaiting_approval 也置 `denied`；
   对应 pending 置 `denied`；撤销相关 task_egress reservation、发 `egress_release`、
   unregister token；可选关闭会话。已经发出的 running 动作不能假装撤销，按真实结果或
@@ -2792,7 +3082,14 @@ postex.emergency_stop
   的 active reservation 并清空 `localEgressGateway`；queued task_egress 动作在 dispatch
   时 `denied/egress_token_unavailable`，不自动改 direct，要求重新 preflight。
 - **演练结束**：WebShell 关闭本地会话，C2 按需 `kill_implant` 或等自然掉线；然后清理
-  artifact、保留审计摘要。没有 listener/payload 管理清理，因为生命周期不在本设计内。
+  artifact、保留审计摘要。不再需要的 Listener 通过 Stop 关闭（只停 job，不杀已有
+  Implant/Session）；不再需要的 Payload 通过 Delete 软删目录和 Sliver build，已暂存
+  artifact、动作账本和审计继续保留。
+- **Payload 清理**：`DELETE /api/c2/payloads/{id}` 先删除 Sliver build，再软删元数据，
+  并按 live `storage_uri` 引用计数删除最后一个 blob；中断可能留下可回收孤儿 blob。
+  当前没有自动孤儿 blob GC，运维需在维护窗口检查 `data/c2-payloads/blobs` 磁盘增长
+  并按备份/引用一致性人工清理。`postex_artifacts` 的每小时 GC 只处理 Access artifact，
+  不清理 Payload Store。
 - **artifact 清理**：后台每小时扫描 `expires_at <= now()`；`Remove` 先标记行
   `deleted_at`，再统计同一 `storage_uri` 的 live 引用，只有最后一个引用消失才 unlink
   blob。这样数据库失败最多留下可回收的孤儿 blob，不会出现 live 行指向已删文件。
@@ -2808,14 +3105,23 @@ postex.emergency_stop
 当前 Suncrow 有 `admin/operator/viewer`：
 
 - `viewer`：只读，可看 Access Overview/session/action，不能 probe/exec/文件操作或审批。
-- `operator`：查看/操作授权范围内的会话，批准 L3/L4。
-- `admin`：配置 C2 服务器、WebShell `tls_mode=insecure`、`transport=task_egress`、
-  `allow_unlisted_port`、批准 L5、unknown 对账、C2 kill / WebShell force-close。
+- `operator`：查看/操作授权范围内的 WebShell 会话，批准 L3/L4；不持有 `C2Operate`，
+  不能执行 C2 动作或管理 Listener/Payload。
+- `admin`：持有内置 `All` 权限（包括 `C2Operate` 和 `SystemAdmin`），可配置 C2
+  服务器、启动/停止 Listener、生成/下载/删除 Payload、执行 C2 动作、配置 WebShell
+  `tls_mode=insecure`/`transport=task_egress`/`allow_unlisted_port`、批准 L5、
+  unknown 对账、C2 kill 与 WebShell force-close。
 - 资源归属按 `company_id`；后续再做公司级 RBAC。
 
-不要用 `Operate` 一把梭：能跑扫描不等于能操作 C2。P4 前只新增 `C2Operate` 一个位，
-`View`/`Operate` 继续承担只读和 WebShell 写；在 `C2Operate` 上线前，C2 执行/文件/
-任务只允许 `SystemAdmin`。
+不要用 `Operate` 一把梭：能跑扫描不等于能操作 C2。`C2Operate` 已上线且与
+`Operate`/`View` 分离；当前内置角色中只有 `admin` 持有它。权限细分：
+
+- Listener 列表、Listener Start、Payload 列表/详情/生成/下载、C2 会话动作与归属
+  确认/解除需要 `C2Operate`。
+- Listener Stop、Payload Delete、C2 服务器配置/Test/Sync/Disable/Enable 需要
+  `SystemAdmin`；通过 Agent 调用 Stop/Delete 时同时要求 `C2Operate`。
+- Agent 工具按任务发起人当前数据库角色复核权限，不因工具绑定而放宽；任务发起人停用、
+  降权或不是 `admin` 时 C2 写工具 fail closed。
 
 ### 8.10 威胁模型
 
@@ -2842,65 +3148,67 @@ postex.emergency_stop
 
 ### 9.1 菜单组与路由
 
-侧边栏在 `Runtime` 之后、`Internal proxy` 之前插入独立分组 **Access**，不是 Runtime
-的子项。分组顺序按 `sidebarItems` 数组，`id` 只做标识。当前数组里 `Internal proxy`
-排在 `Runtime` 之前；落地时需要把 `Runtime` 分组前移，保证最终顺序是
-`Runtime → Access → Internal proxy`，只调整导航顺序，不改任何路由。
+访问面在侧边栏使用独立分组 **访问**（`requiresAccess`），不挂在 Runtime/任务子项下，
+也不把 C2 控制面拆成第二个“C2 Providers”菜单。分组内只保留三个入口：
 
 ```text
-Access                         access.enabled
-  ├── Overview     /access                 View
-  ├── WebShell     /access/webshell       View
-  └── C2           /access/c2             View
+访问
+  ├── 访问概览       /access             Crosshair        view
+  ├── WebShell       /access/webshell     SquareTerminal   view
+  └── C2 服务器      /access/c2           SatelliteDish    view
 ```
 
 规则：
 
-- `access.enabled=false` 时隐藏整个 Access 分组；System Settings 增一张
-  “Access Plane” 卡片负责启用。不要显示死菜单。
+- `access.enabled=false` 时，普通用户隐藏整个访问分组；`SystemAdmin` 保留入口，用于
+  在 System Settings → Access Plane 配置和查看只读历史。页面显示关闭横幅，写操作
+  禁用，后端仍对普通用户返回 404/403，不依赖前端隐藏做授权。
 - 侧边栏通过 `GET /api/access/status` 读取三个开关；普通用户不需要
   `SystemAdmin` 的完整配置接口。状态变更后前端广播事件，侧边栏与页面同步刷新。
 - 配置不变式：`c2.enabled` 和 `access.task_egress.enabled` 只能在
   `access.enabled=true` 时开启；关闭 Access 时同时关闭这两个子开关，避免隐藏组里
   残留“已启用”状态。
-- C2 页面内有三个 tab：`会话`（默认）/ `监听器`（`SystemAdmin`，只读镜像）/
-  `C2 服务器`（`SystemAdmin`）。监听器和 C2 服务器都不是侧边栏项，也不是第二套 C2。
-- `c2.enabled=false` 时，普通用户隐藏 C2；SystemAdmin 仍可进入 C2 的
-  `C2 服务器` tab 先配置，`会话` 禁用并显示“C2 未启用”。`/access/c2` 对
-  SystemAdmin 默认重定向到 `C2 服务器`；不要先渲染一个空会话列表再禁用。
-- `c2.enabled=false` 时，Overview 对普通用户不同时显示 C2 行、C2 过滤器和
-  “降级 C2 服务器”KPI；SystemAdmin 可查看历史 C2 会话和配置入口，但所有 C2 动作
-  禁用；服务器配置仍可编辑和 Test，手动 Sync 返回 409，避免关闭状态下导入会话。
-  不要把 C2 关掉后还在总览里留一个 0 的 KPI 冒充正常。
+- C2 页面内有四个 tab：`会话`（默认）/ `监听器` / `Payload` / `C2 服务器`。
+  监听器、Payload 和 C2 服务器都不是侧边栏项，也不是第二套 C2。
+  `监听器` 和 `Payload` 对 `C2Operate` 显示（当前内置角色仅 `admin`）；`C2 服务器`
+  仅对 `SystemAdmin` 显示。
+- `c2.enabled=false` 时，普通用户隐藏 C2 菜单；SystemAdmin 仍可进入，页面默认停在
+  `C2 服务器` tab 完成配置/Test。Listener Start/Stop、Payload Generate/Delete/下载
+  禁用，手动 Sync 返回 409；不要先渲染一个空会话列表或 0 值 KPI 冒充正常。
+- `c2.enabled=false` 时，访问概览对普通用户不同时显示 C2 行、C2 过滤器和
+  “降级 C2 服务器”KPI；SystemAdmin 可通过只读 API/访问概览查看历史 C2 会话和配置
+  入口，但所有 C2 目标动作禁用。服务器配置仍可编辑和 Test，手动 Sync 返回 409，
+  避免关闭状态下导入会话。
 - 命名：内部仍使用 provider（`c2_providers`、`provider_id`、`/api/c2/providers`），
   但所有用户可见文案统一为“C2 服务器”；前端路由用 `/access/c2/servers`，不显示
   “提供方”或“Provider”。API 路径保持不变，避免为实现层改名引入迁移。
 - 全局 company switcher 是硬过滤；切公司后重置 Access 过滤和选中会话，避免跨公司上下文。
 - 任务/资产/公司详情不新增侧边栏项，用嵌入 tab/区块。
 - 菜单计数需要扩展 `NavSubItem`：`count?: number`、`tone?: "warning"|"danger"`。
-  Overview 显示待审批数，C2 显示 degraded C2 服务器数；不要只用颜色表达。
-- 图标建议：Overview `Crosshair`、WebShell `SquareTerminal`、C2 `RadioTower`。
-- 落地时 `NavSubItem.permission` 用小写 `view`/`operate`/`system_admin`，与服务端
-  权限常量映射；C2 侧边栏用 `view`，写操作在 `C2Operate` 上线前由 `system_admin`
-  兜底。
+  访问概览显示待审批数，C2 显示 degraded C2 服务器数；不要只用颜色表达。
+- 图标：访问概览 `Crosshair`、WebShell `SquareTerminal`、C2 服务器 `SatelliteDish`。
+- `NavSubItem.permission` 用小写 `view`/`operate`/`system_admin` 与服务端权限常量
+  映射；C2 侧边栏用 `view`，写操作按 `C2Operate`/`SystemAdmin` 逐项控制。
 - 路由权限不等于页面内所有按钮可用：Overview 的 `View` 只能看；没有 `Operate` 时不显示
   “新建/编辑/撤销连接、Probe、打开 Console、WebShell 文件操作、关闭 WebShell”；
-  没有 `C2Operate` 且不是 `SystemAdmin` 时不显示 C2 任务、文件操作和归属确认/解除；
-  没有 `SystemAdmin` 时不显示 `C2 服务器` tab、`Kill implant` 和 `Force close`。
+  没有 `C2Operate` 时不显示 C2 任务、文件操作、归属确认/解除以及 Listener/Payload
+  tab；没有 `SystemAdmin` 时不显示 Listener Stop、Payload Delete、`C2 服务器` tab、
+  `Kill implant` 和 `Force close`。
   前端隐藏只是降噪，服务端仍要按 8.1 再校验。
 
 路由表：
 
 | 路由 | 页面 | 权限 | 可见性 |
 | --- | --- | --- | --- |
-| `/access` | Overview | `View` | `access.enabled` |
-| `/access/webshell` | WebShell 连接与会话 | `View` | `access.enabled` |
-| `/access/webshell/detail?id=` | WebShell 会话详情 | `View` | `access.enabled` |
-| `/access/c2` | C2 › 会话（默认 tab） | `View` | `c2.enabled` 或 `SystemAdmin` |
+| `/access` | 访问概览 | `View` | `access.enabled` 或 `SystemAdmin` |
+| `/access/webshell` | WebShell 连接与会话 | `View` | `access.enabled` 或 `SystemAdmin` |
+| `/access/webshell/detail?id=` | WebShell 会话详情 | `View` | `access.enabled` 或 `SystemAdmin` |
+| `/access/c2` | C2 › 会话（默认 tab） | `View` | `access.enabled` 且（`c2.enabled` 或 `SystemAdmin`） |
+| `/access/c2?tab=listeners` | C2 › 监听器 tab | `C2Operate` | 同 `/access/c2` |
+| `/access/c2?tab=payloads` | C2 › Payload tab | `C2Operate` | 同 `/access/c2` |
 | `/access/c2/detail?id=` | C2 会话详情 | `View` | `c2.enabled` 或 `SystemAdmin` |
-| `/access/c2?tab=listeners` | C2 › 监听器 tab（只读镜像） | `SystemAdmin` | `access.enabled` |
-| `/access/c2/servers` | C2 › C2 服务器 tab | `SystemAdmin` | `access.enabled` |
-| `/access/c2/servers/detail?id=` | C2 服务器详情 | `SystemAdmin` | `access.enabled` |
+| `/access/c2/servers` | C2 › C2 服务器 tab | `SystemAdmin` | `access.enabled` 或 `SystemAdmin` |
+| `/access/c2/servers/detail?id=` | C2 服务器详情 | `SystemAdmin` | `access.enabled` 或 `SystemAdmin` |
 
 详情页用 `?id=`，与现有 `/function/tasks/detail?id=`、`/function/companies/detail?id=`
 保持一致。过滤条件放 URL query：`kind/status/company/task/asset/risk/owner/provider/q/page`，
@@ -2915,7 +3223,8 @@ Access                         access.enabled
 - Finding 证据：从 action 跳到 finding 详情，反向链接回 `action_id`。
 
 **不要**再新增一个侧边栏 `Sessions` 入口；现有的 `Sessions` 是 main/worker 会话段。
-Listeners 只做只读镜像 tab；**不要**做 listener 管理或 Payload 页面。
+Listener 和 Payload 管理统一收在 `/access/c2` 的 tab 内；**不要**另建
+`C2 Providers` 菜单，也不要为 Listener/Payload 再开侧边栏入口。
 
 ### 9.2 全局布局
 
@@ -2995,14 +3304,26 @@ Card > DataTable
 
 **C2**
 
-C2 只有一条侧边栏入口；页面内 tabs：`会话`（默认）/ `C2 服务器`（`SystemAdmin`）。
+C2 只有一条侧边栏入口；页面内四个 tab：`会话`（默认）/ `监听器` / `Payload` /
+`C2 服务器`。`监听器`、`Payload` 仅对 `C2Operate` 显示，`C2 服务器` 仅对
+`SystemAdmin` 显示。
 
 ```text
 PageHeader (刷新 / 全部同步)
 C2 服务器状态条: name | health | version | last sync | error
-FilterBar: C2 服务器/kind/status/company/asset/search（内部 query 仍为 provider）
-Card > DataTable
-  Host | User | Kind | C2 服务器 | Listener | Status | Last seen | Sleep | Asset | Risk
+Sessions
+  FilterBar: C2 服务器/kind/status/company/asset/search（内部 query 仍为 provider）
+  Card > DataTable
+    Host | User | Kind | C2 服务器 | Listener | Status | Last seen | Sleep | Asset | Risk
+Listeners
+  Action: New listener
+  DataTable: C2 服务器 | Listener | Protocol | Host | Domains | Status | Started by | Last seen | Actions
+Payloads
+  Action: Generate payload
+  DataTable: Name | C2 服务器 | Listener | OS | Arch | Mode | Format | C2 URL | Size | SHA-256 | Created | Actions
+C2 服务器
+  Action: New C2 server
+  DataTable: Name | Company | Endpoint | TLS | Version | Health | Last sync | Last error | Actions
 ```
 
 - 页面级 `Sync all` 仅 `SystemAdmin` 可见，且只同步当前公司的 provider，不跨公司；
@@ -3022,9 +3343,24 @@ Card > DataTable
   Sliver 确认后 session
   才显示 `killed`。单管理员部署会因找不到第二审批人而无法执行 Kill，这是预期行为，
   不提供单人自动批准。`viewer` 只看到 Open；Kill/Resolve 按权限逐项隐藏。
-- Listener 只读 tab 只展示 `c2_listeners` 镜像，不提供 Start/Kill；不提供 Payload
-  入口，也不提供 `socks5`/`portfwd`/`rportfwd`/`pivot` 的启动/停止按钮；这些是
-  Sliver 客户端的旁路能力，不是 Access 动作。
+- **Listeners tab**：顶部 `New listener` 按钮对 `C2Operate` 显示，仅在
+  `c2.enabled=true` 时可点；`C2ListenerDialog` 只列出 healthy Provider，支持协议、
+  Host、Port、Domain/Domains、HTTP/HTTPS 的 OTP（默认强制）/ACME/Long-poll、WG
+  端口和 Label。表格展示 `online`/`stale`/`stopped` 状态、协议、地址、域名、
+  started_by 和 last_seen。Stop 按钮只对 `SystemAdmin` 显示，`stopped` 行不显示；
+  确认框明确“只停止 Listener job，不 Kill 已有 Implant/Session”。不提供 Edit；
+  恢复监听需重新 Start。没有 `socks5`/`portfwd`/`rportfwd`/`pivot` 的启动/停止入口，
+  这些仍是 Sliver 客户端旁路能力，不是 Access 动作。
+- **Payloads tab**：顶部 `Generate payload` 按钮对 `C2Operate` 显示，仅
+  `c2.enabled=true` 时可点；`C2PayloadDialog` 选择 healthy Provider、可选在线
+  Listener 或显式 `c2_url`、名称、OS/Arch/Format、Beacon 模式与 interval/jitter、
+  WG 端口和 peer tunnel IP。编译可能持续数分钟，按钮显示等待状态。表格展示
+  OS/Arch/Mode/Format/C2 URL/Size/SHA-256/Created；Download 对 `C2Operate` 显示，
+  Delete 仅对 `SystemAdmin` 显示，两者在 `c2.enabled=false` 时禁用。UI 提供生成、
+  下载、删除；AI 通过 `access_c2_payload_stage` 暂存后走 L4 上传审批，人工也可下载
+  后通过会话上传流程投递。
+- Listener/Payload 控制操作不把已有 Session 改为 `killed`；Payload 删除也不删除
+  历史 artifact、动作和审批记录。C2 仍没有 Close。
 
 **C2 › C2 服务器（SystemAdmin tab）**
 
@@ -3089,8 +3425,8 @@ Card > DataTable
 | --- | --- | --- |
 | `PageHeader` | 页面标题/动作/Tabs | 现有 |
 | `StatCard` | Overview KPI | 现有 |
-| `DataTable` + `TablePagination` | 会话/动作/C2 服务器列表 | 现有 |
-| `StatusBadge` | session/action/C2 服务器状态 | 现有 |
+| `DataTable` + `TablePagination` | 会话/动作/Listener/Payload/C2 服务器列表 | 现有 |
+| `StatusBadge` | session/action/Listener/C2 服务器状态 | 现有 |
 | `Tabs` / `Sheet` / `AlertDialog` | 详情分区、移动端详情、危险确认 | 现有 |
 | `Alert` / `Empty` / `Skeleton` | 错误、空态、加载 | 现有 |
 | `RequirePermission` | 前端隐藏/禁用 | 现有 |
@@ -3101,9 +3437,12 @@ Card > DataTable
 | `AccessNetworkPathBadge` | 内部值 direct/task_egress/provider；UI 显示直连/内网代理/C2 通道 | 新增 |
 | `AccessActionComposer` | 命令/文件动作输入、风险预览、提交 | 新增 |
 | `AccessActionTimeline` | 动作历史、unknown 对账 | 新增 |
+| `AccessC2TaskPanel` | C2 原生任务（ps/pwd/cd/terminate/reconfigure/kill） | 新增 |
 | `AccessApprovalCard` | 审批卡片 | 新增，包装现有审批 |
-| `AccessConnectionDialog` | WebShell 连接编辑/探活 | 新增 |
-| `AccessC2ServerDialog` | C2 服务器编辑/同步 | 新增 |
+| `WebShellConnectionDialog` | WebShell 连接创建/编辑/探活 | 新增 |
+| `C2ServerDialog` | C2 服务器创建/编辑/凭据替换 | 新增 |
+| `C2ListenerDialog` | 在健康 C2 服务器上启动 Listener | 新增 |
+| `C2PayloadDialog` | 生成 Payload（OS/Arch/Mode/Listener/WG 参数） | 新增 |
 | `AccessFileBrowser` | 文件列表/上传/下载 | 新增 |
 | `AccessEvidencePanel` | artifact/finding 证据 | 新增 |
 | `AccessEmptyState` | 页面级空态 | 新增 |
@@ -3232,12 +3571,15 @@ Card > DataTable
 | 查看 Overview / session / action | `View` |
 | WebShell Probe / Console / 文件读 / 正常关闭 | `Operate` |
 | WebShell 文件写/上传/删除（另需 L4/L5 审批） | `Operate` |
-| C2 Console / 文件 / 任务 / 归属确认与解除（另需审批） | `C2Operate`；上线前仅 `SystemAdmin` |
+| C2 Console / 文件 / 任务 / 归属确认与解除（另需审批） | `C2Operate` |
+| Listener 列表 / 启动、Payload 列表 / 详情 / 生成 / 下载 | `C2Operate` |
+| Listener 停止、Payload 删除 | `SystemAdmin`（AI 工具同时要求 `C2Operate`） |
 | 批准 L3/L4 | `ApproveTask` |
 | 批准 L5 / unknown 对账 / 策略变更 | `ApprovePolicy` |
 | C2 服务器配置 / WebShell `tls_mode=insecure` / `transport=task_egress` / `allow_unlisted_port` / C2 kill / WebShell force-close | `SystemAdmin` |
 
-前端隐藏不是授权；服务端仍按 8.1 再校验一次。
+当前内置角色中只有 `admin` 持有 `C2Operate`。前端隐藏不是授权；服务端仍按 8.1 和
+任务发起人当前角色再校验一次。
 
 ---
 
@@ -3287,14 +3629,28 @@ Card > DataTable
 
 ### 10.4 P4 Sliver 闭环
 
-- 法务 gate（GPLv3/生成 stub）通过；C2 服务器配置 + 健康检查。
-- 同步 beacon 为主，interactive 为辅。
-- 同步 `GetJobs` 到 `c2_listeners` 只读镜像；不提供 Start/Kill，不做 payload。
-- beacon：`EnqueueTask` → `PollTask` → 结果/artifact → 取消/对账。
-- interactive：`ExecInteractive` 仅作补充。
-- 文件上传/下载。
-- C2 UI（beacon 默认打开 Tasks）。
-- P4 前新增 `C2Operate`；未上线时 C2 写操作仅 `SystemAdmin`。
+- 保持独立 `sliver-adapter` 进程隔离（GPLv3/生成 stub 链入主进程需法务确认）；完成 C2
+  服务器配置、健康检查、会话/beacon 同步和 Provider 状态机。
+- Listener 生命周期：`Start*Listener` 启停、`GetJobs` 同步、`KillJob` 停止；
+  `c2_listeners` 维护 `online`/`stale`/`stopped`、`host`/`label`/`started_by`/
+  `stopped_by`/`spec`；Stop 只停 Listener，不杀已有 Implant/Session。
+- Payload 生命周期：默认 Beacon 生成、32 MiB 上限、内容寻址存储 `data/c2-payloads`、
+  元数据表 `c2_payloads`、下载和软删引用计数；生成失败清理 Sliver build。
+- 会话执行：beacon `EnqueueTask` → `PollTask` → 结果/artifact → 取消/对账；
+  interactive `ExecInteractive` 仅作补充；支持 `file_list`/`upload`/`download` 和
+  C2 原生任务。`kill_implant`/`reconfigure` 走 `postex_actions` 风险分级和审批；
+  C2 不提供 Close。
+- AI 闭环工具：`access_c2_list`、`access_c2_listener_start`、
+  `access_c2_listener_stop`、`access_c2_payload_generate`、
+  `access_c2_payload_delete`、`access_c2_payload_stage`，与
+  `access_list`/`access_get`/`access_c2_task`/`access_upload` 组成从发现到投递执行
+  的闭环。`access_c2_payload_stage` 必须经过 L4 上传审批和 Action Ledger；
+  Provider 配置/Test/Sync 不暴露给 Agent。
+- 权限：`C2Operate` 已上线且仅内置 `admin` 持有；Listener Start/Payload
+  Generate/Download 和 C2 会话动作需要 `C2Operate`，Listener Stop/Payload Delete/
+  C2 Server 配置需要 `SystemAdmin`。
+- UI：C2 页面四个 tab（会话/监听器/Payload/C2 服务器）、`C2ListenerDialog`、
+  `C2PayloadDialog`、`C2ServerDialog`；C2 菜单图标为 `SatelliteDish`。
 
 ### 10.5 P5 运营化
 
@@ -3366,11 +3722,36 @@ Card > DataTable
 - TLS 约束：`pinned` 必须有 fingerprint；`insecure` 不要求 fingerprint，保存时清空。
 - C2 服务器 `tls_mode` 只有 `verify`/`pinned`，`insecure` 和空 credential 被拒绝。
 - 能力矩阵：WebShell `/kill` 返回 422；C2 `file_delete` 等未承诺 action 返回 422。
+- C2 Listener 规范化：协议/端口/域名/ACME/OTP/WG 端口校验；通配 bind host 推导
+  `c2_url` 时必须拒绝并提示显式填写；HTTP/HTTPS 默认 OTP，DNS 不承诺 OTP。
+- C2 Payload 规范化：名称正则、OS/Arch/Format 枚举、默认 Beacon/60 秒/jitter 0、
+  WG peer IP 冲突和 `100.64.0.1` 保留检查、`c2_url` scheme/userinfo/fragment 校验、
+  单 Payload ≤32 MiB。
+- Payload Store：SHA-256 内容寻址、相同内容多行引用计数、并发写同一 hash、
+  软删最后一个引用才 unlink、删除后 `GetC2Payload` 返回 NotFound、staged artifact
+  不随 Payload 删除而消失。
+- Listener 生命周期：`online`→`stale`→`online`/`stopped` 状态迁移；Stop 调用
+  `KillJob` 后只更新 Listener，不改变已有 Session 的 `killed`；同步 `GetJobs`
+  失败时 `listener_error` 不阻塞 Session 同步且不覆盖已有 Listener 状态。
+- C2 控制面权限：Listener Start/Payload Generate/Download 需要 `C2Operate`；
+  Listener Stop/Payload Delete/C2 Server 配置需要 `SystemAdmin`；`c2.enabled=false`
+  时写操作和下载 409、`Test` 只读可用。
+- AI C2 闭环：`access_c2_list` → Listener Start → Payload Generate → 暂存 artifact →
+  `upload` L4 审批 → 审批人放行后执行；校验任务公司 scope、Provider/Listener 归属、
+  `task_id` 服务端注入、发起人 `C2Operate`/`SystemAdmin` 复核、`requester != approver`。
+- C2 控制面审计：Listener/Payload 的 started/stopped/generated/staged/downloaded/deleted
+  事件字段完整；API、Agent、SSE、审计和错误响应均不包含二进制、`StorageURI`、
+  operator token、私钥或 Provider credential。
+- Sliver adapter：HTTP/HTTPS `EnforceOTP` 默认开启、`disable_otp` 显式关闭、
+  `KillJob` 容忍 NotFound、Generate 超限/空结果清理 build、DeleteImplantBuild 容忍
+  NotFound。
 
 ### 11.2 集成测试（PG）
 
 - 迁移幂等；旧库升级；索引/约束；`0092` 必须能在已应用 `0091` 的库上启动，
-  且不能覆盖 `0062` 的资产合并函数。
+  且不能覆盖 `0062` 的资产合并函数；`0116_c2_control_plane.sql` 能在已有
+  `0103_c2_listeners.sql` 的旧库上重复执行，补齐 Listener 生命周期列/状态约束和
+  `c2_payloads` 表/索引。
 - `company_authorizations` 窗口边界 + `scope_snapshot` 空/非空语义。
 - dispatcher `SKIP LOCKED` 并发；lease 过期 → unknown。
 - 审批决定跨实例 → action queued（DB reconciler，不依赖内存）。
@@ -3407,10 +3788,31 @@ Card > DataTable
 - `c2.enabled=false` → 非 SystemAdmin 的 session 列表/Overview 不含 C2，直连 C2
   详情/action 时间线/artifact/SSE 也 404/403；SystemAdmin 可见历史但 C2 会话动作
   全部拒绝。
+- `c2.enabled=false` → Listener Start/Stop、Payload Generate/Delete/下载 409，
+  Sync 409；Provider Test 在 Provider 非 disabled 时仍可只读执行；关闭不会自动
+  Stop Listener 或 Kill Implant。
 - `access.enabled=false` → 非 SystemAdmin 的 Access 列表/详情/SSE 也 404/403；
   SystemAdmin 只读历史和配置，不执行动作。
 - `viewer` 读 Overview/session 成功，但 probe/action/attach/close/C2 服务器接口 403；
   不能靠直接调 API 绕过前端隐藏。
+- `operator` 无 `C2Operate`，Listener Start/Payload Generate/Stage 与 C2 动作 403；
+  `admin` 具备 `C2Operate`，但 Listener Stop/Payload Delete 仍走 `SystemAdmin` 边界。
+- Listener 同步：`GetJobs` 成功后缺失的 online job 变 `stale`，再次出现恢复
+  `online`；显式 Stop 后为 `stopped`；Stop 失败不改变状态；Stop 不改变任何
+  `postex_sessions.status` 为 `killed`。
+- Payload Store：两个 Payload 共享同一 SHA-256 blob 时删除一个保留 blob；删除最后
+  一个引用才 unlink；并发写同一 hash 不互相删除；软删后目录列表不包含该行；
+  已进入 action 的 artifact 行和 blob 保留。
+- C2 Payload 生成：Provider 非 healthy 拒绝；指定 Listener 非 online 或跨
+  Provider/公司拒绝；`c2_url` 缺失且 Listener 绑定通配地址时拒绝；大于 32 MiB
+  拒绝；Sliver 生成失败不留下 `c2_payloads` 活跃行。
+- AI 闭环 staging：`access_c2_payload_stage` 创建 artifact 与 `upload` action，
+  action 为 L4 `awaiting_approval`、pending `tool_name=access_upload`、Source AI、
+  task/requester/agent_key 正确；审批前 provider run 次数为 0；批准后执行成功并保留
+  账本。无任务公司 scope、无 `C2Operate` 或跨公司 Payload 在创建 artifact 前拒绝。
+- C2 控制面审计：Listener/Payload started/stopped/generated/staged/downloaded/deleted
+  行存在，含 listener/payload/artifact/task/company/reason/agent_key；序列化后的
+  API 响应、审计、动作请求和 pending 输入均不含二进制或 `StorageURI`。
 - C2 target_host 变化 → session `unattributed`，旧 `operator_attested` 失效，新动作
   denied；未发出的旧动作 denied，已发出的 running 动作按 unknown 收敛，旧动作
   target 快照不变。
@@ -3443,9 +3845,13 @@ Card > DataTable
 - ASPX/GBK 测试页：编码和 OS 探测。
 - panel-local tunnel + WebShell：task_egress probe/exec；panel 重启后旧 reservation
   不可用；第二个 panel 实例取不到 token 时 `egress_token_unavailable`。
-- Sliver 实验室：beacon 列取、whoami、轮询、download、cancel；interactive 作为补充路径；
-  target 变化后重新 attach；不测 listener/payload 管理，也不测 C2 close。
-- 权限测试：operator 不能改 provider；AI 不能传 URL/密码/task_id；L5 默认拒绝。
+- Sliver 实验室完整链路：Test/Sync → Start Listener → Generate Payload → 通过 AI
+  stage/upload 进入 L4 审批 → 另一用户批准 → 上传成功 → beacon 执行 whoami、
+  download、cancel → Stop Listener（确认已有 Session 仍保留，不变成 `killed`）→
+  `kill_implant` 审批后成功才变 `killed`；不测 C2 close，因为 C2 不提供 Close。
+- 权限测试：operator 不能管理 Provider/Listener/Payload 或执行 C2；AI 不能传
+  task_id/Provider 地址/凭据；Listener Stop/Payload Delete 非 SystemAdmin 403；
+  L5 默认拒绝。
 
 ### 11.4 安全测试
 
@@ -3479,6 +3885,19 @@ Card > DataTable
   禁止，不能把这种流量报告成 `task_egress` 或 C2 action。
 - C2 身份：伪造同 ID 的 beacon/interactive、target 变化后复用旧归属、`kill_implant`
   失败却标记 `killed`。
+- C2 Payload 泄露：API/Agent/SSE/日志/审计/审批卡片/错误响应不得出现二进制、
+  `StorageURI`、Sliver build 私钥或 operator token；下载响应必须是 attachment +
+  `nosniff`，不能被静态服务或 artifact 预览内联渲染。
+- C2 Payload 边界：跨公司 Provider/Listener/Payload/会话组合拒绝；指定非 online
+  Listener 或通配地址 `c2_url` 拒绝；>32 MiB 不落库；Payload 删除后已暂存 artifact
+  不丢失，未暂存的 blob 不能被其他公司路径读取。
+- C2 控制面越权：非 `C2Operate` 调 Listener Start/Payload Generate/Stage/Download；
+  `C2Operate` 但无 `SystemAdmin` 调 Listener Stop/Payload Delete；`c2.enabled=false`
+  下绕过 UI 直接调写接口；`task_id` 伪造/跨任务公司 scope；全部必须拒绝。
+- Listener Stop 语义：Stop Listener 后确认没有发送 `Kill`/`KillImplant`、没有把
+  已有 Session 置 `killed`；Stop 失败不能用本地伪造状态掩盖。
+- Payload Store 并发/恢复：同 SHA-256 并发写入、删除引用竞争、数据库失败留下孤儿
+  blob、恢复数据库与 `data/c2-payloads` 不一致时的 fail closed 行为。
 
 ### 11.5 验收清单
 
@@ -3490,10 +3909,16 @@ Card > DataTable
 - [ ] 目标变化或 re-attach 后 `attribution_revision` 递增，旧确认/旧动作不漂移。
 - [ ] 人工确认用 `attributed_by_user_id` 复核权限，改名不失效、降权/解除归属即拒绝。
 - [ ] AI 工具只接受 session/action id，task_id 由 run 上下文注入。
+- [ ] AI 能完成 C2 闭环：发现 Provider/Listener/Payload → 启动 Listener → 生成
+      Payload → 暂存并提交上传 → L4 审批 → 在已归属会话执行并取证；每一步都有
+      权限、公司 scope 和审计。
 - [ ] L3+ 动作都有 `intercept_pending` 记录；L5 默认拒绝。
 - [ ] L1/L2 只对精确白名单生效；复合命令/未知命令不会自动执行。
 - [ ] `viewer` 只能读 Overview/session/action；WebShell/C2 写按钮和 C2 服务器 tab
       不可见，直接调用写接口返回 403。
+- [ ] Listener Start/Payload Generate/Download 需要 `C2Operate`；Listener Stop/
+      Payload Delete 需要 `SystemAdmin`（AI 调用同时要求 `C2Operate`）；当前内置
+      角色中只有 `admin` 持有 `C2Operate`。
 - [ ] 每个执行类动作都有 `postex_actions` 行和 audit 行；probe/close 至少有 audit 行。
 - [ ] WebShell secret 不出现在任何 API/日志/动作请求中。
 - [ ] WebShell 请求经过 target gate，重定向/DNS rebinding 被拦截。
@@ -3502,6 +3927,16 @@ Card > DataTable
 - [ ] Sliver `socks5`/`portfwd`/`pivot` 没有被映射成 Access 的 `network_path`；
       受管演练禁止用它们绕过 Suncrow 审批。
 - [ ] C2 页面只显示 `c2_transport`/pivot chain 作为路由信息，不宣称它们经过 target gate。
+- [ ] C2 页面包含会话/监听器/Payload/C2 服务器四个 tab；C2 菜单文案为“C2 服务器”，
+      图标为 `SatelliteDish`；非 `C2Operate` 看不到监听器/Payload tab。
+- [ ] Listener Stop 只停止 Sliver job，不 Kill 已有 Implant/Session，不把 Session
+      改为 `killed`；`stopped`/`stale`/`online` 状态可区分。
+- [ ] Payload 生成默认 Beacon、单个 ≤32 MiB；下载为附件且审计只含元数据；
+      删除只软删目录并做 live refcount，已暂存 artifact 和动作历史保留。
+- [ ] C2 API/Agent/SSE/审计/审批卡片均不泄露 Payload 二进制、`StorageURI`、
+      operator token、mTLS 私钥或 Provider 凭据。
+- [ ] `c2.enabled=false` 时 Listener/Payload 写操作与下载被拒绝，Sync 返回 409，
+      Provider Test 仍可只读执行，且不会自动 Stop Listener 或 Kill Implant。
 - [ ] C2 服务器 Disable 不发送 Kill，只停同步和新动作；Enable 后必须重新 Test + Sync，
       不能直接把状态改回 healthy。
 - [ ] Sliver `RemoteAddress`/`ProxyURL` 不参与 `target_host`；`ProxyURL` 的
@@ -3533,7 +3968,7 @@ Card > DataTable
 | WebShell 会话粒度 | 一连接一 active 会话 | 关闭后可新建；动作带 task 快照 |
 | L5 职责分离 | 单管理员无法完成 L4/L5、Kill 与 unknown 对账；多管理员仍可能误操作 | 生产强制至少两名特权用户；P5 再评估双人/双因素；不提供单人绕过 |
 | 数据保留 | 输出可能含敏感数据 | 默认 30 天 artifact / 180 天元数据，按公司配置 |
-| Sliver 许可证 | GPLv3；生成 stub 也可能受 GPL 影响 | P4 入场前法务 gate；默认独立 adapter 进程，只有法务确认后才允许链入主进程 |
+| Sliver 许可证 | GPLv3；生成 stub 也可能受 GPL 影响 | 保持独立 adapter 进程隔离；只有法务确认后才允许链入主进程 |
 | C2 出站控制 | Suncrow 不在 dial 路径 | 明确限制；强控制靠受控 egress/网络层 |
 | Sliver implant proxy | 只影响 implant 的 C2 出站；Suncrow 不可见 | 记入 C2 inventory；不存 proxy 凭据；不宣称 target gate |
 | Sliver client 旁路 | 操作员可在 Suncrow 外直接 exec/file/kill，或用 SOCKS/portfwd 访问目标 | 长期 operator cert 只给 adapter；人工 client 用独立 bootstrap/短期证书；代理能力未来 `c2_egress` 单独立项 |
@@ -3546,6 +3981,12 @@ Card > DataTable
 | unknown 积压 | 崩溃/超时需要人工对账 | unknown badge + 告警 + 定期清理 SLA |
 | 无 AV 扫描 | 下载文件可能带恶意内容 | 一律附件 + 独立 origin；需要时再接扫描器 |
 | artifact 存储 | 大文件/敏感输出 | hash 命名、保留策略、GC 只标记不删行 |
+| Payload blob 孤儿/磁盘增长 | 软删只按 live 引用 unlink；进程中断、并发或恢复不一致可能留下无引用 blob，当前无自动孤儿 GC | `data/c2-payloads` 独立监控/配额/备份；运维定期核对 `c2_payloads.storage_uri` 引用；不暴露给 workspace/Agent |
+| Payload 备份一致性 | 仅备份 PostgreSQL 或仅备份 `data/c2-payloads` 会导致目录项与 blob 不匹配 | 两者按同一恢复点备份/恢复；恢复后校验 SHA-256 与文件存在性，缺失时 fail closed |
+| Payload 生成资源 | Sliver 编译可能持续数分钟并占用 CPU/内存；面板会持有 provider 控制锁 | 限制同时在编 Provider/观察内存与磁盘；生成与 Listener 操作按 Provider 串行；失败清理 build 并审计 |
+| Listener Stop 语义误用 | 操作员把 Stop 当成 Kill Implant，导致误以为目标已终止 | UI/工具/审批文案明确 Stop 只停 job、不杀已有 Implant/Session；目标终止只能走 `kill_implant` 审批动作 |
+| DNS OTP 保证 | Sliver v1.7.9 的 DNS listener 对 OTP 支持不可靠 | 只承诺 HTTP/HTTPS 默认 OTP；DNS 界面/文档不宣称强制 OTP，安全要求高时优先 HTTPS/mTLS |
+| Payload 删除部分失败 | 先调用 `DeleteImplantBuild` 再软删元数据；任一步骤失败可能留下可重试状态 | NotFound 视为已删；失败保留审计/状态并允许重试；下载与暂存以元数据+blob 校验为准 |
 
 ---
 
@@ -3574,27 +4015,37 @@ Card > DataTable
 | `postex/webshell.go` | WebShell transport |
 | `postex/target.go` | session→asset→target gate bridge；强制 TargetScope.Enabled=true |
 | `postex/redact.go` | secret/输出脱敏、终端 sanitize |
-| `postex/c2.go` | 窄能力接口；`CancelBeaconTask`、`TaskSpec`、listener 镜像同步 |
+| `postex/c2.go` | C2 能力接口；Session/Task/Listener 同步、`CancelBeaconTask`、`TaskSpec` |
 | `postex/c2_adapter.go` | Adapter 客户端/协议；不 import Sliver 生成代码 |
-| `cmd/sliver-adapter/main.go` | 独立 adapter 进程；Sliver gRPC 客户端、Session/Beacon/Job 字段映射、ProxyURL 脱敏、环境代理禁用 |
-| `cmd/sliver-adapter/sliver.go` | Sliver 映射实现；独立 package/进程，主进程不 import Sliver 生成代码 |
+| `postex/c2_control.go` | Listener/Payload 控制编排：Provider 健康检查、启停/生成/删除、失败回滚、32 MiB 限制、归属校验、WG 约束 |
+| `postex/c2_payloads.go` | `C2PayloadStore`：内容寻址写入、原子链接、软删引用计数、`data/c2-payloads`、不暴露 `StorageURI` |
+| `cmd/sliver-adapter/main.go` | 独立 adapter 进程；处理 test/sync/listeners/listener_start/listener_stop/payload_generate/payload_delete/run/poll/cancel |
+| `cmd/sliver-adapter/sliver.go` | Sliver RPC 映射；`Start*Listener`/`KillJob`/`Generate`/`DeleteImplantBuild`、Session/Beacon/Job 字段、ProxyURL 脱敏、环境代理禁用 |
 | `Dockerfile.sliver-server` | 固定版本/校验和的 Sliver Server 独立镜像 |
 | `scripts/sliver-server-entrypoint.sh` | 启动 Sliver daemon、生成并持久化默认 operator 配置、原子发布到共享引导卷 |
 | `server/c2_default_provider.go` | 默认本地 provider 的幂等注册、公司选择、审计与等待重试 |
-| `db/c2_listeners.go` | `GetJobs` 快照 upsert、stale 标记、只读列表 |
-| `db/migrations/0103_c2_listeners.sql` | `c2_listeners` 只读镜像表 |
+| `db/c2_listeners.go` | Listener 生命周期/同步：Start upsert、`GetJobs` 快照、stale 标记、Stop 状态、host/label/spec |
+| `db/c2_payloads.go` | Payload 元数据表读写、归属检查、名称冲突、软删、live blob 引用计数 |
+| `db/c2_sync.go` | Session/Beacon 同步 upsert、未归属状态、会话关闭/重开审计 |
+| `db/migrations/0103_c2_listeners.sql` | `c2_listeners` 基础表 |
+| `db/migrations/0116_c2_control_plane.sql` | Listener 生命周期列/状态约束、`c2_payloads` 表/索引/触发器 |
+| `server/access_c2_tools.go` | AI C2 控制工具：listener start/stop、payload generate/delete/stage、任务 scope/权限/审计 |
+| `server/access_tools.go` | Access 工具注册、默认绑定与 schema backfill；C2 控制工具按权限复核 |
+| `server/access_c2_tools_test.go` | AI 闭环、权限、公司 scope、审计/不泄露测试 |
+| `server/c2_api_test.go` | C2 Payload API、下载权限/禁用、审计测试 |
 | `intercept/approval_request.go` | 非阻塞 `Request`（创建 pending + expires_at） |
 | `server/postex_api.go` | `/api/access/*` |
 | `server/webshell_api.go` | `/api/webshell/*` |
-| `server/c2_api.go` | `/api/c2/providers/*` |
+| `server/c2_api.go` | `/api/c2/*`：Provider 配置/Test/Sync、Listener 列表/启动/停止、Payload 列表/详情/生成/下载/删除 |
 | `server/intercept.go` | 自审批拦截 + `OnApprovalResolved` 钩子 |
-| `agent/access_tools.go` | Agent 工具 |
+| `server/access_plane_runtime.go` | 初始化 `C2PayloadStore`（`data/c2-payloads`）和 C2 adapter |
 | `agent/toolcatalog.go` | 种子/默认绑定 |
-| `web/src/app/(main)/access/...` | Overview/WebShell/C2/C2 服务器页面 |
-| `web/src/app/(main)/access/_components/...` | Access 专用组件（9.4） |
+| `web/src/app/(main)/access/...` | 访问概览/WebShell/C2 页面 |
+| `web/src/app/(main)/access/c2/c2-workspace.tsx` | C2 四 tab 页面与对话框接线 |
+| `web/src/components/access/...` | Access 专用组件（`C2ListenerDialog`、`C2PayloadDialog`、`C2ServerDialog` 等，见 9.4） |
 | `web/src/app/(main)/function/tasks/detail/_tabs/access-tab.tsx` | 任务详情 Access tab |
 | `web/src/app/(main)/function/companies/detail/page.tsx` | 公司详情 Access 区块 |
-| `web/src/navigation/sidebar/sidebar-items.ts` | Access 菜单组、count/tone |
+| `web/src/navigation/sidebar/sidebar-items.ts` | 访问分组、访问概览/WebShell/C2 服务器菜单、count/tone |
 | `web/src/lib/api.ts` / `web/src/lib/types.ts` | Access API client 与类型 |
 | `web/src/i18n/...` | `access.*` 文案 |
 
@@ -3653,6 +4104,14 @@ pass=<password>&cmd=whoami
       `unattributed` 时 `asset_id` 必须为空；`postex_sessions_unattributed` 部分索引已建。
 - [ ] `c2_providers_company_status` 索引已建，供 Overview 的 degraded C2 服务器计数
       和 C2 服务器列表使用。
+- [ ] `0116_c2_control_plane.sql` 已应用：`c2_listeners` 增加
+      `host`/`label`/`started_by`/`stopped_by`/`stopped_at`/`spec`，状态约束接受
+      `online`/`stale`/`stopped`；`c2_payloads` 表、公司/Provider/Listener 外键、
+      活跃名称唯一索引、SHA-256 检查、`deleted_at`/`deleted_by` 和触发器已建。
+- [ ] `data/c2-payloads` 位于 panel 数据卷（非 workspace/静态目录），目录 `0700`、
+      文件 `0600`；备份恢复与 `c2_payloads` 元数据同一恢复点，且未暴露 `StorageURI`。
+- [ ] 内置角色映射确认只有 `admin` 持有 `C2Operate`；`operator`/`viewer` 无 C2
+      写权限，Agent 执行时按任务发起人当前角色重新校验。
 - [ ] `postex_actions` 已加快照 `attribution_method_snapshot/attribution_note_snapshot/
       attributed_by_snapshot/attributed_by_user_id_snapshot/attribution_revision_snapshot/
       target_host_source_snapshot`；`provider_task_type` 有枚举和路径一致性约束；

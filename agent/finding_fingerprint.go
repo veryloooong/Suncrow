@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/url"
@@ -41,34 +39,7 @@ var (
 // callers fall through to LLM triage / normal registration without false
 // collisions.
 func FindingFingerprint(in db.RecordFindingInput) string {
-	vulnClass := normalizeFingerprintToken(in.VulnClass)
-	if vulnClass == "" {
-		return ""
-	}
-	corpus := strings.Join([]string{in.Name, in.Summary, in.Evidence}, "\n")
-	assetKey := ""
-	if len(in.AssetIDs) > 0 {
-		assetKey = canonicalFindingAssetKey(in.AssetIDs, corpus)
-	}
-	if refKey := canonicalFindingRefKey(in.AssetRefIDs); refKey != "" {
-		if assetKey == "" {
-			assetKey = refKey
-		} else {
-			assetKey += "|" + refKey
-		}
-	}
-	if assetKey == "" {
-		assetKey = canonicalFindingAssetKey(nil, corpus)
-	}
-	if assetKey == "" {
-		return ""
-	}
-	endpointKey := canonicalFindingEndpointKey(corpus)
-	if endpointKey == "" {
-		return ""
-	}
-	h := sha256.Sum256([]byte(vulnClass + "\x00" + assetKey + "\x00" + endpointKey))
-	return "fp:" + hex.EncodeToString(h[:16])
+	return db.FindingFingerprint(in)
 }
 
 func canonicalFindingRefKey(refIDs []int64) string {
@@ -268,6 +239,13 @@ func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerp
 	if candFP == "" {
 		return findingFingerprintMatch{}, false
 	}
+	if findingID, nodeID, found, err := t.ts.FindingByFingerprint(candFP); err != nil {
+		slog.Warn("[dedup] indexed fingerprint lookup failed", "err", err)
+	} else if found {
+		slog.Info("[dedup] indexed fingerprint matched canonical finding",
+			"finding_id", findingID, "node_id", nodeID, "fingerprint", candFP)
+		return findingFingerprintMatch{FindingID: findingID, NodeID: nodeID, Fingerprint: candFP}, true
+	}
 	nodes, err := t.ts.ListByKindWithSources(db.KindFinding, 500)
 	if err != nil {
 		slog.Warn("[dedup] fingerprint lookup skipped: failed to list findings", "err", err)
@@ -331,7 +309,7 @@ func (t *ToolSet) fingerprintDuplicate(in db.RecordFindingInput) (findingFingerp
 			continue
 		}
 		m := meta[n.FindingID]
-		if isDismissedFindingStatus(m.Status) {
+		if m.DuplicateOf != nil || isDismissedFindingStatus(m.Status) {
 			continue
 		}
 		var payload struct {

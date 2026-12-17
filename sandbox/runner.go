@@ -117,6 +117,14 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		writeRunnerJSON(w, http.StatusConflict, resp)
 		return
 	}
+	if reporter, ok := rs.backend.(TaskNetworkPoolReporter); ok {
+		status, enabled, err := reporter.TaskNetworkPoolStatus(r.Context())
+		if err != nil {
+			log.Printf("[runner] task network pool status: %v", err)
+		} else if enabled {
+			resp.TaskNetworkPool = &status
+		}
+	}
 	writeRunnerJSON(w, http.StatusOK, resp)
 }
 
@@ -217,6 +225,8 @@ func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
 		writeRunnerErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrDockerUnavailable):
 		writeRunnerErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrTaskNetworkPoolExhausted):
+		writeRunnerError(w, http.StatusServiceUnavailable, runnerCodeTaskNetworkPoolExhausted, err.Error())
 	default:
 		log.Printf("[runner] backend error: %v", err)
 		writeRunnerErr(w, http.StatusInternalServerError, fmt.Sprintf("runner error: %v", err))
@@ -230,5 +240,12 @@ func writeRunnerJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeRunnerErr(w http.ResponseWriter, code int, msg string) {
-	writeRunnerJSON(w, code, map[string]string{"error": msg})
+	writeRunnerError(w, code, "", msg)
+}
+
+func writeRunnerError(w http.ResponseWriter, status int, code, msg string) {
+	writeRunnerJSON(w, status, struct {
+		Error string `json:"error"`
+		Code  string `json:"code,omitempty"`
+	}{Error: msg, Code: code})
 }

@@ -30,6 +30,12 @@ func (s *Server) accessTools() []actool.CoreTool {
 		s.toolAccessGet(),
 		s.toolAccessExec(),
 		s.toolAccessC2Task(),
+		s.toolAccessC2List(),
+		s.toolAccessC2ListenerStart(),
+		s.toolAccessC2ListenerStop(),
+		s.toolAccessC2PayloadGenerate(),
+		s.toolAccessC2PayloadDelete(),
+		s.toolAccessC2PayloadStage(),
 		s.toolAccessFileList(),
 		s.toolAccessFileRead(),
 		s.toolAccessFileWrite(),
@@ -41,34 +47,71 @@ func (s *Server) accessTools() []actool.CoreTool {
 // accessToolBindings is also used by the one-time backfill for databases that
 // already seeded the tools table before these tools existed.
 var accessToolBindings = map[string][]string{
-	"access_list":       {"auto", "worker", "pentest"},
-	"access_get":        {"auto", "worker", "pentest"},
-	"access_exec":       {"worker", "pentest"},
-	"access_c2_task":    {"worker", "pentest"},
-	"access_file_list":  {"worker", "pentest"},
-	"access_file_read":  {"worker", "pentest"},
-	"access_download":   {"worker", "pentest"},
-	"access_file_write": {},
-	"access_upload":     {},
+	"access_list":                {"auto", "worker", "pentest"},
+	"access_get":                 {"auto", "worker", "pentest"},
+	"access_exec":                {"worker", "pentest"},
+	"access_c2_task":             {"worker", "pentest"},
+	"access_c2_list":             {"auto", "worker", "pentest"},
+	"access_c2_listener_start":   {"worker", "pentest"},
+	"access_c2_listener_stop":    {"worker", "pentest"},
+	"access_c2_payload_generate": {"worker", "pentest"},
+	"access_c2_payload_delete":   {"worker", "pentest"},
+	"access_c2_payload_stage":    {"worker", "pentest"},
+	"access_file_list":           {"worker", "pentest"},
+	"access_file_read":           {"worker", "pentest"},
+	"access_download":            {"worker", "pentest"},
+	"access_file_write":          {},
+	"access_upload":              {},
 }
 
-const accessToolBindingSeedKey = "access_tool_bindings_v1"
+const (
+	accessToolBindingSeedKeyV1 = "access_tool_bindings_v1"
+	accessToolBindingSeedKey   = "access_tool_bindings_v2"
+	accessToolSchemaSeedKey    = "access_tool_schema_v2_c2_control"
+)
+
+var accessToolV2Keys = []string{
+	"access_c2_list",
+	"access_c2_listener_start",
+	"access_c2_listener_stop",
+	"access_c2_payload_generate",
+	"access_c2_payload_delete",
+	"access_c2_payload_stage",
+}
 
 func (s *Server) seedAccessTools() {
-	for _, t := range s.accessTools() {
+	tools := s.accessTools()
+	for _, t := range tools {
 		schema, _ := json.Marshal(t.InputSchema())
 		agents, _ := json.Marshal(accessToolBindings[t.Name()])
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, agents)
 	}
-	if v, _, _ := s.m.PG().GetSetting(accessToolBindingSeedKey); v == "done" {
-		return
-	}
-	for key, agents := range accessToolBindings {
-		for _, agentKey := range agents {
-			_ = s.m.PG().AddAgentToToolBinding(agentKey, []string{key})
+	if v, _, _ := s.m.PG().GetSetting(accessToolBindingSeedKeyV1); v != "done" {
+		for key, agents := range accessToolBindings {
+			for _, agentKey := range agents {
+				_ = s.m.PG().AddAgentToToolBinding(agentKey, []string{key})
+			}
 		}
+		_ = s.m.PG().SetSetting(accessToolBindingSeedKeyV1, "done")
 	}
-	_ = s.m.PG().SetSetting(accessToolBindingSeedKey, "done")
+	if v, _, _ := s.m.PG().GetSetting(accessToolBindingSeedKey); v != "done" {
+		for _, key := range accessToolV2Keys {
+			for _, agentKey := range accessToolBindings[key] {
+				_ = s.m.PG().AddAgentToToolBinding(agentKey, []string{key})
+			}
+		}
+		_ = s.m.PG().SetSetting(accessToolBindingSeedKey, "done")
+	}
+	if v, _, _ := s.m.PG().GetSetting(accessToolSchemaSeedKey); v != "true" {
+		for _, t := range tools {
+			if t.Name() != "access_upload" {
+				continue
+			}
+			schema, _ := json.Marshal(t.InputSchema())
+			_ = s.m.PG().RefreshToolDefaults(t.Name(), t.Description(), schema)
+		}
+		_ = s.m.PG().SetSetting(accessToolSchemaSeedKey, "true")
+	}
 }
 
 func accessTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
@@ -836,7 +879,7 @@ func targetBaseNameForTool(path string) string {
 
 func (s *Server) toolAccessUpload() actool.CoreTool {
 	return accessTool("access_upload",
-		"Upload bytes to a WebShell or C2 session. Provide UTF-8 content / base64 content (or an existing artifact_id for a previously staged file). L4 approval; administrators must explicitly bind this tool.",
+		"Upload bytes to a WebShell or C2 session. Provide UTF-8 content / base64 content, an existing artifact_id, or payload_id to stage a generated C2 payload. L4 approval; administrators must explicitly bind this tool.",
 		objSchema(map[string]any{
 			"postex_session_id": map[string]any{"type": "integer", "description": "Access session id"},
 			"path":              strParam("destination path on the target"),
@@ -845,6 +888,7 @@ func (s *Server) toolAccessUpload() actool.CoreTool {
 			"encoding":          strParam("utf8 (default) or base64"),
 			"filename":          strParam("artifact filename (optional)"),
 			"artifact_id":       map[string]any{"type": "integer", "description": "optional previously uploaded artifact id"},
+			"payload_id":        map[string]any{"type": "integer", "description": "optional generated C2 payload id to stage for upload"},
 			"reason":            strParam("why this upload is needed (shown to an approver)"),
 			"wait_seconds":      map[string]any{"type": "integer", "description": "wait for a terminal result (default 20, max 90)"},
 		}, "postex_session_id", "path"),
@@ -862,6 +906,7 @@ func (s *Server) toolAccessUpload() actool.CoreTool {
 				Encoding        string `json:"encoding"`
 				Filename        string `json:"filename"`
 				ArtifactID      int64  `json:"artifact_id"`
+				PayloadID       int64  `json:"payload_id"`
 				Reason          string `json:"reason"`
 				WaitSeconds     int    `json:"wait_seconds"`
 			}
@@ -876,7 +921,24 @@ func (s *Server) toolAccessUpload() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			artifactID := req.ArtifactID
-			if artifactID <= 0 {
+			if req.PayloadID > 0 {
+				if artifactID > 0 || req.Content != "" || req.ContentBase64 != "" {
+					return actool.Errorf("payload_id cannot be combined with artifact_id or inline content"), nil
+				}
+				artifact, payload, user, err := s.accessToolStagePayloadArtifact(ctx, ri.TaskID, session, req.PayloadID)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				artifactID = artifact.ID
+				actor, agentKey := s.accessToolActor(ri, tc, user.Username)
+				s.recordAccessToolAudit(ctx, "c2.payload.staged", payload.Name, ri.TaskID, user.ID, actor, agentKey, session.CompanyID, map[string]any{
+					"payload_id":  payload.ID,
+					"artifact_id": artifact.ID,
+					"session_id":  session.ID,
+					"path":        req.Path,
+					"reason":      strings.TrimSpace(req.Reason),
+				})
+			} else if artifactID <= 0 {
 				data, err := decodeAccessToolContent(req.Content, req.ContentBase64, req.Encoding)
 				if err != nil {
 					return actool.Errorf(err.Error()), nil

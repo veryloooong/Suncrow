@@ -104,3 +104,33 @@ func TestTranslateFindingReportRejectsEmptyAndTruncated(t *testing.T) {
 		t.Fatal("truncated translation must fail")
 	}
 }
+
+func TestCoalesceFindingReportZHReusesCompletedFlight(t *testing.T) {
+	s := &Server{}
+	key := findingReportZHKey(42, "latest report")
+	if key == findingReportZHKey(42, "rewritten report") {
+		t.Fatal("different report revisions must not share a flight key")
+	}
+
+	calls := 0
+	leader := s.coalesceFindingReportZH(t.Context(), key, func() findingReportZHResult {
+		calls++
+		return findingReportZHResult{reportZH: "中文报告"}
+	})
+	if leader.err != nil || leader.reportZH != "中文报告" || calls != 1 {
+		t.Fatalf("leader result = %#v, calls = %d", leader, calls)
+	}
+
+	completed := &findingReportZHCall{done: make(chan struct{}), result: findingReportZHResult{reportZH: "已缓存译文"}}
+	close(completed.done)
+	flightKey := findingReportZHFlightKey(s, key)
+	findingReportZHFlights.Store(flightKey, completed)
+	defer findingReportZHFlights.Delete(flightKey)
+	joined := s.coalesceFindingReportZH(t.Context(), key, func() findingReportZHResult {
+		calls++
+		return findingReportZHResult{reportZH: "不应再次生成"}
+	})
+	if joined.err != nil || joined.reportZH != "已缓存译文" || calls != 1 {
+		t.Fatalf("joined result = %#v, calls = %d", joined, calls)
+	}
+}

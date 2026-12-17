@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,17 +13,19 @@ const (
 	ModeRequired = "required"
 	ModeOff      = "off"
 
-	EnvSandboxMode   = "SUNCROW_SANDBOX"
-	EnvRunnerURL     = "SUNCROW_RUNNER_URL"
-	EnvRunnerToken   = "SUNCROW_RUNNER_TOKEN"
-	EnvWorkerImage   = "SUNCROW_WORKER_IMAGE"
-	EnvProxyImage    = "SUNCROW_EGRESS_PROXY_IMAGE"
-	EnvWorkspaceRoot = "SUNCROW_WORKSPACE_ROOT"
-	EnvAuditRoot     = "SUNCROW_AUDIT_ROOT"
-	EnvExecSpoolDir  = "SUNCROW_EXEC_SPOOL_DIR"
-	EnvTaskNetPrefix = "SUNCROW_TASK_NET_PREFIX"
-	EnvEgressNet     = "SUNCROW_EGRESS_NET"
-	EnvRunnerBackend = "SUNCROW_RUNNER_BACKEND"
+	EnvSandboxMode    = "SUNCROW_SANDBOX"
+	EnvRunnerURL      = "SUNCROW_RUNNER_URL"
+	EnvRunnerToken    = "SUNCROW_RUNNER_TOKEN"
+	EnvWorkerImage    = "SUNCROW_WORKER_IMAGE"
+	EnvProxyImage     = "SUNCROW_EGRESS_PROXY_IMAGE"
+	EnvWorkspaceRoot  = "SUNCROW_WORKSPACE_ROOT"
+	EnvAuditRoot      = "SUNCROW_AUDIT_ROOT"
+	EnvExecSpoolDir   = "SUNCROW_EXEC_SPOOL_DIR"
+	EnvTaskNetPrefix  = "SUNCROW_TASK_NET_PREFIX"
+	EnvEgressNet      = "SUNCROW_EGRESS_NET"
+	EnvRunnerBackend  = "SUNCROW_RUNNER_BACKEND"
+	EnvTaskSubnetPool = "SUNCROW_TASK_SUBNET_POOL"
+	EnvTaskSubnetBits = "SUNCROW_TASK_SUBNET_BITS"
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
@@ -32,14 +35,17 @@ const (
 	// a network secret: the stream is only reachable from the panel session.
 	LinkRunnerToken = "suncrow-link-internal"
 
-	DefaultRunnerURL     = "http://suncrow-runner:8789"
-	DefaultRunnerAddr    = ":8789"
-	DefaultWorkerImage   = "suncrow-worker:local"
-	DefaultProxyImage    = "suncrow-egress-proxy:local"
-	DefaultWorkspaceRoot = "/app/data/tasks"
-	DefaultAuditRoot     = "/app/data/egress-audit"
-	DefaultTaskNetPrefix = "suncrow-task-"
-	DefaultEgressNet     = "egress-net"
+	DefaultRunnerURL      = "http://suncrow-runner:8789"
+	DefaultRunnerAddr     = ":8789"
+	DefaultWorkerImage    = "suncrow-worker:local"
+	DefaultProxyImage     = "suncrow-egress-proxy:local"
+	DefaultWorkspaceRoot  = "/app/data/tasks"
+	DefaultAuditRoot      = "/app/data/egress-audit"
+	DefaultTaskNetPrefix  = "suncrow-task-"
+	DefaultEgressNet      = "egress-net"
+	DefaultTaskSubnetPool = "10.200.0.0/16"
+	DefaultTaskSubnetBits = 29
+	MaxTaskSubnetCapacity = 65536
 
 	DefaultProxyPort = 3128
 	DefaultSocksPort = 1080
@@ -60,6 +66,8 @@ const (
 
 	WorkerUID = 10001
 	WorkerGID = 10001
+
+	runnerCodeTaskNetworkPoolExhausted = "task_network_pool_exhausted"
 )
 
 // Typed client / runner errors.
@@ -69,6 +77,11 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrTaskNetworkPoolExhausted means every task subnet in the configured
+	// pool overlaps an existing Docker network. Existing tasks can still run;
+	// new task networks cannot be created until a subnet is released or the
+	// pool is enlarged.
+	ErrTaskNetworkPoolExhausted = errors.New("sandbox task network pool exhausted")
 	// ErrEgressReservation means a task is bound to a remote worker but its
 	// tunnel reservation or worker bridge endpoint is no longer usable. The
 	// runtime must pause the task instead of falling back to a local proxy.
@@ -144,10 +157,32 @@ type PurgeResult struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
-	OK      bool   `json:"ok"`
-	Docker  bool   `json:"docker"`
-	Workers int    `json:"workers"`
-	Version string `json:"version"`
+	OK              bool                   `json:"ok"`
+	Docker          bool                   `json:"docker"`
+	Workers         int                    `json:"workers"`
+	Version         string                 `json:"version"`
+	TaskNetworkPool *TaskNetworkPoolStatus `json:"task_network_pool,omitempty"`
+}
+
+// TaskNetworkPoolStatus reports task-network address-pool capacity. It is
+// omitted from health responses for backends that do not manage a pool.
+type TaskNetworkPoolStatus struct {
+	CIDR       string `json:"cidr"`
+	SubnetBits int    `json:"subnet_bits"`
+	Capacity   int    `json:"capacity"`
+	Used       int    `json:"used"`
+}
+
+// TaskNetworkPoolReporter is implemented by backends whose /v1/health can
+// expose task-network pool usage.
+type TaskNetworkPoolReporter interface {
+	TaskNetworkPoolStatus(ctx context.Context) (TaskNetworkPoolStatus, bool, error)
+}
+
+// OrphanNetworkSweeper removes managed task networks that have no containers
+// and are not tracked by an active task.
+type OrphanNetworkSweeper interface {
+	SweepOrphanNetworks(ctx context.Context) (int, error)
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.
@@ -187,9 +222,12 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 	}, nil
 }
 
-// IsUnavailable reports whether err indicates the sandbox runner or Docker cannot be reached.
+// IsUnavailable reports whether err indicates the sandbox execution substrate
+// cannot service the task (runner/Docker unreachable, egress reservation lost,
+// or no task network address space left).
 func IsUnavailable(err error) bool {
 	return errors.Is(err, ErrRunnerUnavailable) ||
 		errors.Is(err, ErrDockerUnavailable) ||
-		errors.Is(err, ErrEgressReservation)
+		errors.Is(err, ErrEgressReservation) ||
+		errors.Is(err, ErrTaskNetworkPoolExhausted)
 }

@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  Download,
   Globe2,
   KeyRound,
   LogIn,
@@ -31,16 +32,11 @@ import { api } from "@/lib/api";
 import type { AuthAuditSummary, UserAuditEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { type LoginAuditRange, loginAuditDetailText, loginAuditRangeSince } from "../_state/user-management-view";
+
 type ResultFilter = "all" | "success" | "failure" | "logout" | "password";
-type RangeFilter = "24h" | "7d" | "all";
 
 const EMPTY_SUMMARY: AuthAuditSummary = { sign_ins: 0, failures: 0, unique_ips: 0 };
-
-function rangeSince(range: RangeFilter) {
-  if (range === "24h") return new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-  if (range === "7d") return new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
-  return undefined;
-}
 
 function eventMeta(action: string) {
   switch (action) {
@@ -77,36 +73,6 @@ function eventMeta(action: string) {
   }
 }
 
-function reasonText(reason: string) {
-  switch (reason) {
-    case "invalid_credentials":
-      return t("Incorrect username or password");
-    case "account_disabled":
-      return t("Account disabled");
-    case "password_not_set":
-      return t("Password not initialized");
-    default:
-      return reason;
-  }
-}
-
-function authMethodLabel(after?: Record<string, unknown>) {
-  if (after?.method === "oidc" && after?.provider === "microsoft") return t("Microsoft Entra ID");
-  if (after?.method === "password") return t("Password");
-  return "";
-}
-
-function detailText(event: UserAuditEvent) {
-  const after = event.after && typeof event.after === "object" ? (event.after as Record<string, unknown>) : undefined;
-  if (after && typeof after.reason === "string" && after.reason) return reasonText(after.reason);
-  const method = authMethodLabel(after);
-  const userAgent = after && typeof after.user_agent === "string" ? after.user_agent.trim() : "";
-  if (method && userAgent) return `${method} · ${userAgent}`;
-  if (method) return method;
-  if (userAgent) return userAgent;
-  return t("No additional details");
-}
-
 export function LoginAuditPanel({ defaultQuery = "" }: { defaultQuery?: string }) {
   const [events, setEvents] = React.useState<UserAuditEvent[]>([]);
   const [summary, setSummary] = React.useState<AuthAuditSummary>(EMPTY_SUMMARY);
@@ -114,9 +80,10 @@ export function LoginAuditPanel({ defaultQuery = "" }: { defaultQuery?: string }
   const [query, setQuery] = React.useState(defaultQuery);
   const [ip, setIp] = React.useState("");
   const [result, setResult] = React.useState<ResultFilter>("all");
-  const [range, setRange] = React.useState<RangeFilter>("7d");
+  const [range, setRange] = React.useState<LoginAuditRange>("7d");
   const [loading, setLoading] = React.useState(true);
   const [loadingMore, setLoadingMore] = React.useState(false);
+  const [exporting, setExporting] = React.useState(false);
 
   const hasFilters = query.trim() !== "" || ip.trim() !== "" || result !== "all" || range !== "all";
 
@@ -126,7 +93,7 @@ export function LoginAuditPanel({ defaultQuery = "" }: { defaultQuery?: string }
         query: query.trim(),
         ip: ip.trim(),
         result: result === "all" ? "" : result,
-        since: rangeSince(range),
+        since: loginAuditRangeSince(range),
         before: cursor?.before,
         cursor: cursor?.cursor,
         limit: 50,
@@ -165,6 +132,27 @@ export function LoginAuditPanel({ defaultQuery = "" }: { defaultQuery?: string }
       toast.error((err as Error).message);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function exportCSV() {
+    setExporting(true);
+    try {
+      const out = await api.adminAuthAuditExport({
+        query: query.trim(),
+        ip: ip.trim(),
+        result: result === "all" ? "" : result,
+        since: loginAuditRangeSince(range),
+      });
+      if (out.truncated) {
+        toast.warning(t("Export truncated to {count} events", { count: out.exported }));
+      } else {
+        toast.success(t("Exported {count} events", { count: out.exported }));
+      }
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -249,7 +237,7 @@ export function LoginAuditPanel({ defaultQuery = "" }: { defaultQuery?: string }
                   <SelectItem value="password">{t("Password changed")}</SelectItem>
                 </SelectContent>
               </Select>
-              <Select value={range} onValueChange={(v) => setRange(v as RangeFilter)}>
+              <Select value={range} onValueChange={(v) => setRange(v as LoginAuditRange)}>
                 <SelectTrigger className="w-36 bg-background">
                   <SelectValue />
                 </SelectTrigger>
@@ -263,6 +251,10 @@ export function LoginAuditPanel({ defaultQuery = "" }: { defaultQuery?: string }
                 <ShieldAlert className="size-3.5" />
                 {t("{count} events", { count: events.length })}
               </span>
+              <Button size="sm" variant="outline" onClick={() => void exportCSV()} disabled={exporting}>
+                {exporting ? <RefreshCw className="size-4 animate-spin" /> : <Download className="size-4" />}
+                {exporting ? t("Exporting…") : t("Export CSV")}
+              </Button>
               <RefreshButton busy={loading} onClick={() => void refresh()} />
             </div>
           </div>
@@ -329,8 +321,8 @@ export function LoginAuditPanel({ defaultQuery = "" }: { defaultQuery?: string }
                       <span className="font-mono text-xs">{event.remote_addr || "—"}</span>
                     </TableCell>
                     <TableCell className="pr-4 align-top md:pr-6">
-                      <p className="line-clamp-2 text-muted-foreground text-xs" title={detailText(event)}>
-                        {detailText(event)}
+                      <p className="line-clamp-2 text-muted-foreground text-xs" title={loginAuditDetailText(event)}>
+                        {loginAuditDetailText(event)}
                       </p>
                     </TableCell>
                   </TableRow>

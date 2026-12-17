@@ -211,6 +211,10 @@ func (s *Server) reassignAssetPlaneOwner(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "target owner scope must be a company or unassigned")
 		return
 	}
+	if r.PathValue("plane") == db.AssetPlaneIntranet && target.Kind != "company" {
+		writeErr(w, http.StatusBadRequest, db.ErrIntranetCompanyRequired.Error())
+		return
+	}
 	detail, err := store.ReassignOwner(r.PathValue("plane"), current, refID, target, s.approver(r))
 	if err != nil {
 		switch {

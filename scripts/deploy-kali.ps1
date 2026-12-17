@@ -365,10 +365,21 @@ if [ "$scan_node" -eq 1 ]; then
 fi
 '@
 $remoteDeploy = $remoteDeploy.Replace("`r`n", "`n")
-$encodedDeploy = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($remoteDeploy))
-$encodedDeploy | ssh -o BatchMode=yes $HostAlias "tr -d '\r' | base64 -d | REMOTE_PATH='$RemotePath' BRANCH='$Branch' bash -s"
-if ($LASTEXITCODE -ne 0) {
-  throw 'Kali deploy failed'
+$remoteScript = "/tmp/suncrow-deploy-$([guid]::NewGuid().ToString('N')).sh"
+$localScript = [System.IO.Path]::GetTempFileName()
+try {
+  [System.IO.File]::WriteAllText($localScript, $remoteDeploy, [System.Text.UTF8Encoding]::new($false))
+  & scp -o BatchMode=yes -q $localScript "${HostAlias}:${remoteScript}"
+  if ($LASTEXITCODE -ne 0) {
+    throw "copied deploy script to $HostAlias failed"
+  }
+  ssh -o BatchMode=yes $HostAlias "REMOTE_PATH='$RemotePath' BRANCH='$Branch' bash '$remoteScript'; rc=`$?; rm -f '$remoteScript'; exit `$rc"
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Kali deploy failed'
+  }
+}
+finally {
+  Remove-Item -LiteralPath $localScript -Force -ErrorAction SilentlyContinue
 }
 
 ssh -o BatchMode=yes $HostAlias "cd $RemotePath && docker compose ps --format '{{.Service}} {{.Status}}'"

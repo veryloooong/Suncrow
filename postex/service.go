@@ -27,6 +27,7 @@ var (
 	ErrSessionNotExecutable  = errors.New("Access session cannot execute this action")
 	ErrC2NotConfigured       = errors.New("C2 adapter is not configured")
 	ErrC2Disabled            = errors.New("C2 is disabled")
+	ErrC2ProviderNotReady    = errors.New("C2 provider is not ready")
 	ErrCancelUnsupported     = errors.New("interactive C2 actions cannot be cancelled after dispatch")
 	ErrTaskEgressUnavailable = errors.New("task_egress is not available in P1")
 )
@@ -71,7 +72,9 @@ type Service struct {
 	WebShell    Transport
 	C2          C2Adapter
 	Artifacts   *ArtifactStore
+	Payloads    *C2PayloadStore
 	Locks       *KeyedMutex
+	C2Locks     *KeyedMutex
 	// TargetGate is injectable for tests; nil means intercept.GateRenderedURL.
 	TargetGate func(ctx context.Context, toolName, rawURL string) intercept.TargetResult
 	// Dial is injectable for tests; nil means intercept.PinnedDialerDirect.
@@ -92,6 +95,7 @@ func NewService(store *db.DB, ic *intercept.Interceptor) *Service {
 		Interceptor: ic,
 		WebShell:    NewFormTransport(),
 		Locks:       NewKeyedMutex(),
+		C2Locks:     NewKeyedMutex(),
 		running:     make(map[int64]runningAction),
 	}
 }

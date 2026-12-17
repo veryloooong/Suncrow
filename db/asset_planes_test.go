@@ -175,14 +175,6 @@ func TestAssetPlaneReadModelAndOwnerScopes(t *testing.T) {
 		t.Fatalf("insert cloud device: %v", err)
 	}
 
-	// Unassigned must never leak into company or all queries.
-	unassignedHostRef := assetPlaneTestRef(t, d, unassigned.ID, AssetPlaneIntranet, "host", "unassigned-host", "UNASSIGNED-01")
-	if _, err := d.Exec(`
-		INSERT INTO intranet_hosts(ref_id, owner_scope_id, host_key, hostname, join_state)
-		VALUES ($1,$2,'unassigned-host','UNASSIGNED-01','workgroup')`, unassignedHostRef, unassigned.ID); err != nil {
-		t.Fatalf("insert unassigned host: %v", err)
-	}
-
 	overview, err := store.Overview(AssetPlaneIntranet, scope)
 	if err != nil {
 		t.Fatalf("overview: %v", err)
@@ -244,7 +236,7 @@ func TestAssetPlaneReadModelAndOwnerScopes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list unassigned: %v", err)
 	}
-	if allUnassigned.Total != 1 || allUnassigned.Items[0].RefID != unassignedHostRef {
+	if allUnassigned.Total != 0 {
 		t.Fatalf("unexpected unassigned list: %+v", allUnassigned)
 	}
 	allCompanies, err := store.ListItems(AssetPlaneFilter{Plane: AssetPlaneIntranet, Owner: allScope, Type: "host"})
@@ -252,8 +244,8 @@ func TestAssetPlaneReadModelAndOwnerScopes(t *testing.T) {
 		t.Fatalf("list all companies: %v", err)
 	}
 	for _, item := range allCompanies.Items {
-		if item.RefID == unassignedHostRef {
-			t.Fatal("all scope leaked unassigned host")
+		if item.RefID != hostRef && item.RefID != workgroupRef {
+			t.Fatalf("all scope returned an unexpected host: %+v", item)
 		}
 	}
 	allDetail, err := store.Detail(AssetPlaneIntranet, allScope, hostRef)
@@ -264,10 +256,6 @@ func TestAssetPlaneReadModelAndOwnerScopes(t *testing.T) {
 		*allDetail.OwnerScope.CompanyID != companyID {
 		t.Fatalf("all-scope detail should expose the item's real owner, got %+v", allDetail.OwnerScope)
 	}
-	if _, err := store.Detail(AssetPlaneIntranet, scope, unassignedHostRef); !errors.Is(err, ErrAssetPlaneNotFound) {
-		t.Fatalf("cross-scope detail error=%v, want ErrAssetPlaneNotFound", err)
-	}
-
 	cloudOverview, err := store.Overview(AssetPlaneCloud, scope)
 	if err != nil {
 		t.Fatalf("cloud overview: %v", err)
@@ -304,7 +292,12 @@ func TestAssetPlaneCapabilities(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.Close() })
 	store := d.AssetPlanes()
-	scope, err := store.ResolveOwnerScope("unassigned", 0, false)
+	companyID, _, err := d.Companies().UpsertCompany(fmt.Sprintf("Plane Caps %d", time.Now().UnixNano()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Companies().DeleteCompanyWithAssets(companyID, true) })
+	scope, err := store.ResolveOwnerScope("", companyID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,47 +402,52 @@ func TestAssetPlaneReassignOwnerMovesDependents(t *testing.T) {
 	t.Cleanup(func() { _ = d.Close() })
 	store := d.AssetPlanes()
 	stamp := time.Now().UnixNano()
-	companyID, _, err := d.Companies().UpsertCompany(fmt.Sprintf("Reassign %d", stamp), "")
+	companyID, _, err := d.Companies().UpsertCompany(fmt.Sprintf("Reassign Target %d", stamp), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = d.Companies().DeleteCompanyWithAssets(companyID, true) })
+	fromCompanyID, _, err := d.Companies().UpsertCompany(fmt.Sprintf("Reassign Source %d", stamp), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Companies().DeleteCompanyWithAssets(fromCompanyID, true) })
 	companyScope, err := store.ResolveOwnerScope("", companyID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unassigned, err := store.ResolveOwnerScope("unassigned", 0, false)
+	fromScope, err := store.ResolveOwnerScope("", fromCompanyID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	hostKey := fmt.Sprintf("host-%d", stamp)
-	hostRef := assetPlaneTestRef(t, d, unassigned.ID, AssetPlaneIntranet, "host", hostKey, fmt.Sprintf("HOST-%d", stamp))
+	hostRef := assetPlaneTestRef(t, d, fromScope.ID, AssetPlaneIntranet, "host", hostKey, fmt.Sprintf("HOST-%d", stamp))
 	if _, err := d.Exec(`
 		INSERT INTO intranet_hosts(ref_id, owner_scope_id, host_key, hostname, ip_addresses, join_state)
 		VALUES ($1,$2,$3,$4,$5::text[],'workgroup')`,
-		hostRef, unassigned.ID, hostKey, fmt.Sprintf("HOST-%d", stamp), marshalStringArray([]string{"10.90.0.5"})); err != nil {
+		hostRef, fromScope.ID, hostKey, fmt.Sprintf("HOST-%d", stamp), marshalStringArray([]string{"10.90.0.5"})); err != nil {
 		t.Fatal(err)
 	}
-	identityRef := assetPlaneTestRef(t, d, unassigned.ID, AssetPlaneIntranet, "identity", "local:"+hostKey, "Administrator")
+	identityRef := assetPlaneTestRef(t, d, fromScope.ID, AssetPlaneIntranet, "identity", "local:"+hostKey, "Administrator")
 	if _, err := d.Exec(`
 		INSERT INTO intranet_identities(ref_id, owner_scope_id, identity_key, identity_source, host_ref_id, username, subtype, is_admin)
 		VALUES ($1,$2,$3,'local',$4,'Administrator','local_user',true)`,
-		identityRef, unassigned.ID, "local:"+hostKey, hostRef); err != nil {
+		identityRef, fromScope.ID, "local:"+hostKey, hostRef); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`
 		INSERT INTO intranet_host_addresses(owner_scope_id, host_ref_id, ip_address, mac_address)
-		VALUES ($1,$2,'10.90.0.5'::inet,'00:11:22:33:44:99')`, unassigned.ID, hostRef); err != nil {
+		VALUES ($1,$2,'10.90.0.5'::inet,'00:11:22:33:44:99')`, fromScope.ID, hostRef); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Exec(`
 		INSERT INTO asset_observations(owner_scope_id, asset_ref_id, source_kind, source_id, method)
-		VALUES ($1,$2,'internal_scan','scan-a','port-scan')`, unassigned.ID, hostRef); err != nil {
+		VALUES ($1,$2,'internal_scan','scan-a','port-scan')`, fromScope.ID, hostRef); err != nil {
 		t.Fatal(err)
 	}
 
-	detail, err := store.ReassignOwner(AssetPlaneIntranet, unassigned, hostRef, companyScope, "tester")
+	detail, err := store.ReassignOwner(AssetPlaneIntranet, fromScope, hostRef, companyScope, "tester")
 	if err != nil {
 		t.Fatalf("reassign: %v", err)
 	}
@@ -489,7 +487,7 @@ func TestAssetPlaneReassignOwnerMovesDependents(t *testing.T) {
 	if _, err := store.Detail(AssetPlaneIntranet, companyScope, hostRef); err != nil {
 		t.Fatalf("detail under new owner: %v", err)
 	}
-	if _, err := store.Detail(AssetPlaneIntranet, unassigned, hostRef); !errors.Is(err, ErrAssetPlaneNotFound) {
+	if _, err := store.Detail(AssetPlaneIntranet, fromScope, hostRef); !errors.Is(err, ErrAssetPlaneNotFound) {
 		t.Fatalf("detail under old owner error = %v, want not found", err)
 	}
 
@@ -510,20 +508,20 @@ func TestAssetPlaneReassignOwnerMovesDependents(t *testing.T) {
 		VALUES ($1,$2,$3,'EXISTING','standalone')`, dupRef, dupScope.ID, hostKey); err != nil {
 		t.Fatal(err)
 	}
-	otherRef := assetPlaneTestRef(t, d, unassigned.ID, AssetPlaneIntranet, "host", "unassigned-dup-"+hostKey, "OTHER")
+	otherRef := assetPlaneTestRef(t, d, fromScope.ID, AssetPlaneIntranet, "host", "source-dup-"+hostKey, "OTHER")
 	if _, err := d.Exec(`
 		INSERT INTO intranet_hosts(ref_id, owner_scope_id, host_key, hostname, join_state)
-		VALUES ($1,$2,$3,'OTHER','standalone')`, otherRef, unassigned.ID, hostKey); err != nil {
+		VALUES ($1,$2,$3,'OTHER','standalone')`, otherRef, fromScope.ID, hostKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ReassignOwner(AssetPlaneIntranet, unassigned, otherRef, dupScope, "tester"); !errors.Is(err, ErrAssetPlaneOwnerConflict) {
+	if _, err := store.ReassignOwner(AssetPlaneIntranet, fromScope, otherRef, dupScope, "tester"); !errors.Is(err, ErrAssetPlaneOwnerConflict) {
 		t.Fatalf("conflict error = %v, want ErrAssetPlaneOwnerConflict", err)
 	}
 	var owner int64
 	if err := d.QueryRow(`SELECT owner_scope_id FROM asset_refs WHERE id=$1`, otherRef).Scan(&owner); err != nil {
 		t.Fatal(err)
 	}
-	if owner != unassigned.ID {
+	if owner != fromScope.ID {
 		t.Fatalf("conflicting reassign changed owner to %d", owner)
 	}
 }

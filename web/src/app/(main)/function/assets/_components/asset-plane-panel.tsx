@@ -4,6 +4,7 @@ import * as React from "react";
 
 import {
   ArrowRightIcon,
+  BoxesIcon,
   Building2Icon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -24,6 +25,7 @@ import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -247,19 +249,6 @@ const SKIP_DETAIL_FIELDS = new Set([
   "cloud_tenant_ref_id",
 ]);
 
-function typeCount(type: string, counts: Record<string, number>): number {
-  if (type === "all") {
-    const total = counts.total;
-    if (Number.isFinite(total)) return total;
-    return Object.entries(counts)
-      .filter(
-        ([key]) => key !== "total" && key !== "domain_controller" && key !== "ad_identity" && key !== "local_identity",
-      )
-      .reduce((sum, [, value]) => sum + value, 0);
-  }
-  return counts[type] ?? 0;
-}
-
 function facetTitle(group: AssetPlaneFacetGroup): string {
   if (group.key === "completeness") return planeText("补全状态", "Completeness");
   if (group.key === "join_state") return planeText("加域状态", "Join state");
@@ -460,7 +449,8 @@ export function AssetPlanePanel({
 }) {
   const types = React.useMemo(() => planeTypes(plane), [plane]);
   const effectiveType = React.useMemo(
-    () => (type && type !== "all" && types.some((item) => item.key === type) ? type : "all"),
+    () =>
+      type && type !== "all" && type !== "overview" && types.some((item) => item.key === type) ? type : "overview",
     [type, types],
   );
   const [overview, setOverview] = React.useState<AssetPlaneOverview | null>(null);
@@ -541,6 +531,12 @@ export function AssetPlanePanel({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshTick is an explicit manual reload trigger.
   React.useEffect(() => {
+    if (effectiveType === "overview") {
+      requestSeq.current++;
+      setList(null);
+      setListLoading(false);
+      return;
+    }
     const seq = ++requestSeq.current;
     let cancelled = false;
     setListLoading(true);
@@ -646,12 +642,12 @@ export function AssetPlanePanel({
         ? `company:${detail.owner_scope.company_id}`
         : detail.owner_scope.kind
       : ownerScope;
-    const next =
-      current === "unassigned" || current === "all"
-        ? companies[0]
-          ? `company:${companies[0].id}`
-          : "unassigned"
-        : current;
+    let next = current;
+    if (current === "unassigned" || current === "all") {
+      const firstCompany = companies[0];
+      if (firstCompany) next = `company:${firstCompany.id}`;
+      else next = plane === "intranet" ? "" : "unassigned";
+    }
     setReassignTarget(next);
     setReassignOpen(true);
   };
@@ -684,9 +680,9 @@ export function AssetPlanePanel({
   };
 
   const currentOwnerLabel = React.useMemo(() => {
-    if (overview?.owner_scope.kind === "unassigned") return planeText("未归属", "Unassigned");
-    if (overview?.owner_scope.kind === "all") return planeText("全部企业", "All companies");
-    if (overview?.owner_scope.company_name) return overview.owner_scope.company_name;
+    if (overview?.owner_scope?.kind === "unassigned") return planeText("未归属", "Unassigned");
+    if (overview?.owner_scope?.kind === "all") return planeText("全部企业", "All companies");
+    if (overview?.owner_scope?.company_name) return overview.owner_scope.company_name;
     if (ownerScope.startsWith("company:")) {
       const id = Number(ownerScope.slice("company:".length));
       return companies.find((company) => company.id === id)?.name ?? ownerScope;
@@ -747,32 +743,27 @@ export function AssetPlanePanel({
   const lastPage = Math.max(0, Math.ceil(total / pageSize) - 1);
   const firstItem = total === 0 ? 0 : page * pageSize + 1;
   const lastItem = total === 0 ? 0 : Math.min(total, page * pageSize + items.length);
+  const handleTypeChange = (next: string) => {
+    onTypeChange(next === "overview" ? "" : next);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {summaryCards.map((card) => (
-          <SummaryCard
-            key={card.key}
-            card={card}
-            loading={overviewLoading && !overview}
-            onClick={() => onTypeChange(effectiveType === card.nextType ? "" : card.nextType)}
-          />
-        ))}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+        <div role="tablist" className="flex flex-wrap items-center gap-1">
           {types.map((item) => {
             const active = effectiveType === item.key;
-            const count = list ? typeCount(item.key, counts) : null;
-            const Icon = item.icon;
-            const showCount = count != null && (count > 0 || planeTypeCountReady(plane, item.key, overview));
+            const count =
+              overview == null ? null : item.key === "overview" ? (counts.total ?? 0) : (counts[item.key] ?? 0);
+            const showCount =
+              count != null && (item.key === "overview" || count > 0 || planeTypeCountReady(plane, item.key, overview));
             return (
               <button
                 key={item.key}
                 type="button"
-                onClick={() => onTypeChange(item.key === "all" ? "" : item.key)}
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleTypeChange(item.key)}
                 className={cn(
                   "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
                   active
@@ -780,8 +771,8 @@ export function AssetPlanePanel({
                     : "border-transparent text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                 )}
               >
-                <Icon className={cn("size-3.5", active && "text-primary")} />
-                {item.label}
+                <item.icon className={cn("size-3.5", active && "text-primary")} />
+                <span>{item.label}</span>
                 {showCount && (
                   <span
                     className={cn(
@@ -796,286 +787,312 @@ export function AssetPlanePanel({
             );
           })}
         </div>
-        <div className="ml-auto flex min-w-[220px] flex-1 items-center justify-end gap-2 sm:max-w-xl">
-          <div className="relative w-full max-w-md">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={queryInput}
-              onChange={(event) => setQueryInput(event.target.value)}
-              placeholder={planeMeta.search}
-              className="h-9 bg-background pl-8 pr-8"
-              aria-label={planeText("搜索资产", "Search assets")}
-            />
-            {queryInput && (
-              <button
-                type="button"
-                onClick={() => setQueryInput("")}
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                aria-label={planeText("清除搜索", "Clear search")}
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            )}
-          </div>
-          <Button variant="outline" size="sm" className="h-9 shrink-0" onClick={refresh}>
-            <RefreshCwIcon className={cn("size-3.5", (listLoading || overviewLoading) && "animate-spin")} />
-          </Button>
-        </div>
-      </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/70 bg-muted/15 px-3 py-2">
-        <span className="mr-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-          <DatabaseIcon className="size-3.5" />
-          {planeText("数据源", "Sources")}
-        </span>
-        {capabilities.map((capability) => {
-          const meta = capabilityStateMeta(capability.state);
-          return (
-            <button
-              key={capability.key}
-              type="button"
-              onClick={() => setCapabilityDialog(capability)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/70 px-2.5 py-1 text-[11px] transition-colors hover:border-foreground/25"
-            >
-              <span className={cn("size-1.5 rounded-full", meta.dot)} />
-              <span>{capabilityLabel(capability.key, capability.label)}</span>
-              <span className={cn("rounded px-1.5 py-0.5 text-[10px]", meta.badge)}>{meta.label}</span>
-            </button>
-          );
-        })}
-        <span className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
-          {overview?.missing_count ? (
-            <Badge
-              variant="outline"
-              className="border-amber-500/25 bg-amber-500/8 text-[10px] text-amber-700 dark:text-amber-400"
-            >
-              <TriangleAlertIcon className="size-3" />
-              {planeText("待补全 ", "Pending fields ")}
-              {overview.missing_count}
-            </Badge>
-          ) : null}
-          <span className="inline-flex items-center gap-1">
-            <WaypointsIcon className="size-3.5" />
-            {currentOwnerLabel}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2 text-[11px]"
-            onClick={() => setSourcesManagerOpen(true)}
-          >
-            <DatabaseIcon className="size-3" />
-            {planeText("管理数据源", "Manage sources")}
-          </Button>
-        </span>
-      </div>
-
-      <div className="flex min-h-0 min-w-0 flex-1 gap-3">
-        <aside className="hidden w-52 shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-muted/15 md:flex">
-          <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
-            <span className="flex items-center gap-1.5 font-medium text-xs">
-              <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" />
-              {planeText("筛选", "Filters")}
+        {effectiveType === "overview" ? (
+          <PlaneOverview
+            plane={plane}
+            overview={overview}
+            overviewLoading={overviewLoading}
+            summaryCards={summaryCards}
+            ownerLabel={currentOwnerLabel}
+            onOpenType={handleTypeChange}
+            onInspectCapability={setCapabilityDialog}
+            onManageSources={() => setSourcesManagerOpen(true)}
+            onRefresh={refresh}
+          />
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="h-8 gap-1.5 px-3 font-normal text-xs">
+                <planeMeta.icon className="size-3.5 text-muted-foreground" />
+                {planeTypeLabel(plane, effectiveType)}
+                <span className="text-muted-foreground tabular-nums">· {overview?.counts?.[effectiveType] ?? 0}</span>
+              </Badge>
               {activeFilterCount > 0 && (
-                <Badge variant="secondary" className="h-4 px-1.5 text-[10px] tabular-nums">
-                  {activeFilterCount}
-                </Badge>
-              )}
-            </span>
-            {activeFilterCount > 0 && (
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="text-[11px] text-muted-foreground hover:text-foreground"
-              >
-                {planeText("清除", "Clear")}
-              </button>
-            )}
-          </div>
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
-            {facetGroups.length === 0 ? (
-              <p className="px-1 py-6 text-center text-muted-foreground text-xs">
-                {listLoading ? planeText("加载筛选项…", "Loading filters…") : planeText("暂无筛选项", "No filters yet")}
-              </p>
-            ) : (
-              facetGroups.map((group) => {
-                const expanded = expandedFacets.has(group.key);
-                const visibleValues = expanded ? group.values : group.values.slice(0, 8);
-                return (
-                  <div key={group.key}>
-                    <div className="mb-1 flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground">
-                      <span className="truncate">{facetTitle(group)}</span>
-                      <span className="font-mono text-[10px] tabular-nums opacity-70">{group.values.length}</span>
-                    </div>
-                    <div className="space-y-0.5">
-                      {visibleValues.map((option) => {
-                        const selected = isFacetSelected(filters, group.key, option.value);
-                        return (
-                          <button
-                            key={`${group.key}:${option.value}`}
-                            type="button"
-                            onClick={() => toggleFilter(facetFilterKey(group.key), option.value)}
-                            className={cn(
-                              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                              selected
-                                ? "bg-primary/10 text-foreground"
-                                : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                            )}
-                          >
-                            <span className="min-w-0 flex-1 truncate" title={facetValueLabel(group, option.value)}>
-                              {facetValueLabel(group, option.value)}
-                            </span>
-                            <span className="text-[10px] text-muted-foreground tabular-nums">{option.count}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {group.values.length > 8 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedFacets((current) => {
-                            const next = new Set(current);
-                            if (next.has(group.key)) next.delete(group.key);
-                            else next.add(group.key);
-                            return next;
-                          })
-                        }
-                        className="mt-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                      >
-                        {expanded
-                          ? planeText("收起", "Show less")
-                          : planeText(`显示全部 (${group.values.length})`, `Show all (${group.values.length})`)}
-                      </button>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </aside>
-
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-card">
-          <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <planeMeta.icon className="size-4 shrink-0 text-primary" />
-              <span className="truncate font-medium text-sm">
-                {effectiveType === "all"
-                  ? planeMeta.title
-                  : planeTypeLabel(plane, effectiveType) + planeText(" · ", " · ") + currentOwnerLabel}
-              </span>
-              {activeFilterCount > 0 && (
-                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs md:hidden" onClick={clearFilters}>
-                  {planeText("清除筛选", "Clear filters")}
+                <Button variant="ghost" size="sm" className="h-8 px-2 text-xs md:hidden" onClick={clearFilters}>
+                  {planeText(`清除筛选 (${activeFilterCount})`, `Clear filters (${activeFilterCount})`)}
                 </Button>
               )}
-            </div>
-            <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-              {listLoading ? planeText("加载中…", "Loading…") : `${firstItem}-${lastItem} / ${total}`}
-            </span>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-auto">
-            {listLoading && !list ? (
-              <div className="space-y-2 p-3">
-                {Array.from({ length: 8 }).map((_, index) => (
-                  <Skeleton key={index} className="h-11 w-full rounded-lg" />
-                ))}
-              </div>
-            ) : items.length === 0 ? (
-              <EmptyPlaneState
-                plane={plane}
-                hasActiveSource={hasActiveSource}
-                hasQuery={Boolean(query.trim())}
-                activeFilterCount={activeFilterCount}
-                capabilities={capabilities}
-                onClear={clearFilters}
-                onInspectCapability={() => setCapabilityDialog(capabilities[0] ?? null)}
-                onManageSources={() => setSourcesManagerOpen(true)}
-              />
-            ) : (
-              <Table containerClassName="overflow-visible">
-                <TableHeader className="sticky top-0 z-10 bg-card shadow-[inset_0_-1px_0_var(--border)]">
-                  <TableRow className="hover:bg-transparent">
-                    {columns.map((column) => (
-                      <TableHead key={column.key} className="h-9 bg-card px-3 text-[11px] text-muted-foreground">
-                        {column.label}
-                      </TableHead>
-                    ))}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((item) => (
-                    <TableRow
-                      key={item.ref_id}
-                      tabIndex={0}
-                      onClick={() => setSelectedRefId(item.ref_id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          setSelectedRefId(item.ref_id);
-                        }
-                      }}
-                      className="cursor-pointer focus-visible:bg-muted/50 focus-visible:outline-none"
+              <div className="ml-auto flex min-w-[220px] flex-1 items-center justify-end gap-2 sm:max-w-xl">
+                <div className="relative w-full max-w-md">
+                  <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={queryInput}
+                    onChange={(event) => setQueryInput(event.target.value)}
+                    placeholder={planeMeta.search}
+                    className="h-9 bg-background pl-8 pr-8"
+                    aria-label={planeText("搜索资产", "Search assets")}
+                  />
+                  {queryInput && (
+                    <button
+                      type="button"
+                      onClick={() => setQueryInput("")}
+                      className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                      aria-label={planeText("清除搜索", "Clear search")}
                     >
-                      {columns.map((column) => (
-                        <TableCell key={column.key} className={cn("px-3 py-2.5", column.className)}>
-                          <PlaneTableCell plane={plane} column={column.key} item={item} />
-                        </TableCell>
-                      ))}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs">
-            <span className="text-muted-foreground">
-              {planeText("共 ", "Total ")}
-              <span className="font-medium text-foreground tabular-nums">{total}</span>
-              {planeText(" 项", " items")}
-            </span>
-            <div className="flex items-center gap-2">
-              <NativeSelect
-                size="sm"
-                value={String(pageSize)}
-                onChange={(event) => {
-                  setPageSize(Number(event.target.value));
-                  setPage(0);
-                }}
-                aria-label={planeText("每页数量", "Page size")}
-              >
-                {PAGE_SIZES.map((size) => (
-                  <NativeSelectOption key={size} value={String(size)}>
-                    {size}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                disabled={page <= 0 || listLoading}
-                onClick={() => setPage((value) => Math.max(0, value - 1))}
-                aria-label={planeText("上一页", "Previous page")}
-              >
-                <ChevronLeftIcon className="size-3.5" />
-              </Button>
-              <span className="min-w-16 text-center text-muted-foreground tabular-nums">
-                {page + 1} / {lastPage + 1}
-              </span>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                disabled={page >= lastPage || listLoading}
-                onClick={() => setPage((value) => Math.min(lastPage, value + 1))}
-                aria-label={planeText("下一页", "Next page")}
-              >
-                <ChevronRightIcon className="size-3.5" />
-              </Button>
+                      <XIcon className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+                <Button variant="outline" size="sm" className="h-9 shrink-0" onClick={refresh}>
+                  <RefreshCwIcon className={cn("size-3.5", (listLoading || overviewLoading) && "animate-spin")} />
+                </Button>
+              </div>
             </div>
-          </div>
-        </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/70 bg-muted/15 px-3 py-2">
+              <span className="mr-1 flex items-center gap-1.5 text-muted-foreground text-xs">
+                <DatabaseIcon className="size-3.5" />
+                {planeText("数据源", "Sources")}
+              </span>
+              {capabilities.map((capability) => {
+                const meta = capabilityStateMeta(capability.state);
+                return (
+                  <button
+                    key={capability.key}
+                    type="button"
+                    onClick={() => setCapabilityDialog(capability)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/70 px-2.5 py-1 text-[11px] transition-colors hover:border-foreground/25"
+                  >
+                    <span className={cn("size-1.5 rounded-full", meta.dot)} />
+                    <span>{capabilityLabel(capability.key, capability.label)}</span>
+                    <span className={cn("rounded px-1.5 py-0.5 text-[10px]", meta.badge)}>{meta.label}</span>
+                  </button>
+                );
+              })}
+              <span className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
+                {overview?.missing_count ? (
+                  <Badge
+                    variant="outline"
+                    className="border-amber-500/25 bg-amber-500/8 text-[10px] text-amber-700 dark:text-amber-400"
+                  >
+                    <TriangleAlertIcon className="size-3" />
+                    {planeText("待补全 ", "Pending fields ")}
+                    {overview.missing_count}
+                  </Badge>
+                ) : null}
+                <span className="inline-flex items-center gap-1">
+                  <WaypointsIcon className="size-3.5" />
+                  {currentOwnerLabel}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => setSourcesManagerOpen(true)}
+                >
+                  <DatabaseIcon className="size-3" />
+                  {planeText("管理数据源", "Manage sources")}
+                </Button>
+              </span>
+            </div>
+
+            <div className="flex min-h-0 min-w-0 flex-1 gap-3">
+              <aside className="hidden w-52 shrink-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-muted/15 md:flex">
+                <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
+                  <span className="flex items-center gap-1.5 font-medium text-xs">
+                    <SlidersHorizontalIcon className="size-3.5 text-muted-foreground" />
+                    {planeText("筛选", "Filters")}
+                    {activeFilterCount > 0 && (
+                      <Badge variant="secondary" className="h-4 px-1.5 text-[10px] tabular-nums">
+                        {activeFilterCount}
+                      </Badge>
+                    )}
+                  </span>
+                  {activeFilterCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearFilters}
+                      className="text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      {planeText("清除", "Clear")}
+                    </button>
+                  )}
+                </div>
+                <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+                  {facetGroups.length === 0 ? (
+                    <p className="px-1 py-6 text-center text-muted-foreground text-xs">
+                      {listLoading
+                        ? planeText("加载筛选项…", "Loading filters…")
+                        : planeText("暂无筛选项", "No filters yet")}
+                    </p>
+                  ) : (
+                    facetGroups.map((group) => {
+                      const expanded = expandedFacets.has(group.key);
+                      const visibleValues = expanded ? group.values : group.values.slice(0, 8);
+                      return (
+                        <div key={group.key}>
+                          <div className="mb-1 flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground">
+                            <span className="truncate">{facetTitle(group)}</span>
+                            <span className="font-mono text-[10px] tabular-nums opacity-70">{group.values.length}</span>
+                          </div>
+                          <div className="space-y-0.5">
+                            {visibleValues.map((option) => {
+                              const selected = isFacetSelected(filters, group.key, option.value);
+                              return (
+                                <button
+                                  key={`${group.key}:${option.value}`}
+                                  type="button"
+                                  onClick={() => toggleFilter(facetFilterKey(group.key), option.value)}
+                                  className={cn(
+                                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                                    selected
+                                      ? "bg-primary/10 text-foreground"
+                                      : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                                  )}
+                                >
+                                  <span
+                                    className="min-w-0 flex-1 truncate"
+                                    title={facetValueLabel(group, option.value)}
+                                  >
+                                    {facetValueLabel(group, option.value)}
+                                  </span>
+                                  <span className="text-[10px] text-muted-foreground tabular-nums">{option.count}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {group.values.length > 8 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedFacets((current) => {
+                                  const next = new Set(current);
+                                  if (next.has(group.key)) next.delete(group.key);
+                                  else next.add(group.key);
+                                  return next;
+                                })
+                              }
+                              className="mt-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                            >
+                              {expanded
+                                ? planeText("收起", "Show less")
+                                : planeText(`显示全部 (${group.values.length})`, `Show all (${group.values.length})`)}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </aside>
+
+              <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden py-0">
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  {items.length === 0 ? (
+                    <>
+                      <Table className="min-w-[1040px]" containerClassName="scrollbar-soft shrink-0 overflow-x-auto">
+                        <PlaneTableHeader columns={columns} />
+                      </Table>
+                      <div className="scrollbar-soft min-h-0 flex-1 overflow-auto [&>[data-slot=table-container]]:overflow-visible">
+                        {listLoading && !list ? (
+                          <div className="space-y-2 p-3">
+                            {Array.from({ length: 8 }).map((_, index) => (
+                              <Skeleton key={index} className="h-11 w-full rounded-lg" />
+                            ))}
+                          </div>
+                        ) : (
+                          <EmptyPlaneState
+                            plane={plane}
+                            hasActiveSource={hasActiveSource}
+                            hasQuery={Boolean(query.trim())}
+                            activeFilterCount={activeFilterCount}
+                            capabilities={capabilities}
+                            onClear={clearFilters}
+                            onInspectCapability={() => setCapabilityDialog(capabilities[0] ?? null)}
+                            onManageSources={() => setSourcesManagerOpen(true)}
+                          />
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="scrollbar-soft min-h-0 flex-1 overflow-auto [&>[data-slot=table-container]]:overflow-visible">
+                      <Table className="min-w-[1040px]">
+                        <PlaneTableHeader columns={columns} />
+                        <TableBody>
+                          {items.map((item) => (
+                            <TableRow
+                              key={item.ref_id}
+                              tabIndex={0}
+                              onClick={() => setSelectedRefId(item.ref_id)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" || event.key === " ") {
+                                  event.preventDefault();
+                                  setSelectedRefId(item.ref_id);
+                                }
+                              }}
+                              className="group h-14 cursor-pointer focus-visible:bg-muted/50 focus-visible:outline-none"
+                            >
+                              {columns.map((column) => (
+                                <TableCell key={column.key} className={column.className}>
+                                  <PlaneTableCell plane={plane} column={column.key} item={item} />
+                                </TableCell>
+                              ))}
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </div>
+
+                {total > 0 && (
+                  <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-muted-foreground text-xs">
+                    <span className="tabular-nums">
+                      {firstItem}–{lastItem} / {total}
+                    </span>
+                    <div className="ml-auto flex items-center gap-2">
+                      <NativeSelect
+                        size="sm"
+                        className="w-fit"
+                        selectClassName="text-xs"
+                        value={String(pageSize)}
+                        onChange={(event) => {
+                          setPageSize(Number(event.target.value));
+                          setPage(0);
+                        }}
+                        aria-label={planeText("每页数量", "Page size")}
+                      >
+                        {PAGE_SIZES.map((size) => (
+                          <NativeSelectOption key={size} value={String(size)}>
+                            {planeText(`${size} 条/页`, `${size} / page`)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      {lastPage > 0 && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="size-7"
+                            disabled={page <= 0 || listLoading}
+                            onClick={() => setPage((value) => Math.max(0, value - 1))}
+                            aria-label={planeText("上一页", "Previous page")}
+                          >
+                            <ChevronLeftIcon />
+                          </Button>
+                          <span className="tabular-nums">
+                            {page + 1} / {lastPage + 1}
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="size-7"
+                            disabled={page >= lastPage || listLoading}
+                            onClick={() => setPage((value) => Math.min(lastPage, value + 1))}
+                            aria-label={planeText("下一页", "Next page")}
+                          >
+                            <ChevronRightIcon />
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </Card>
+            </div>
+          </>
+        )}
       </div>
 
       <Sheet
@@ -1112,7 +1129,9 @@ export function AssetPlanePanel({
                 detail={detail}
                 ownerLabel={ownerLabelForScope(detail.owner_scope)}
                 onReassign={openReassign}
-                canReassign={Boolean(companies.length) || ownerScope !== "unassigned"}
+                canReassign={
+                  plane === "intranet" ? companies.length > 0 : Boolean(companies.length) || ownerScope !== "unassigned"
+                }
               />
             ) : null}
           </div>
@@ -1142,7 +1161,9 @@ export function AssetPlanePanel({
                 value={reassignTarget}
                 onChange={(event) => setReassignTarget(event.target.value)}
               >
-                <NativeSelectOption value="unassigned">{planeText("未归属", "Unassigned")}</NativeSelectOption>
+                {plane !== "intranet" && (
+                  <NativeSelectOption value="unassigned">{planeText("未归属", "Unassigned")}</NativeSelectOption>
+                )}
                 {companies.map((company) => (
                   <NativeSelectOption key={company.id} value={`company:${company.id}`}>
                     {company.name}
@@ -1150,7 +1171,7 @@ export function AssetPlanePanel({
                 ))}
               </NativeSelect>
             </div>
-            {ownerScope === "unassigned" && companies.length === 0 && (
+            {companies.length === 0 && (
               <p className="text-amber-600 text-xs dark:text-amber-400">
                 {planeText("还没有可归属的企业，请先创建企业。", "No companies exist yet. Create a company first.")}
               </p>
@@ -1163,7 +1184,9 @@ export function AssetPlanePanel({
             <Button
               disabled={
                 reassigning ||
+                !reassignTarget ||
                 reassignTarget === ownerScope ||
+                (plane === "intranet" && !reassignTarget.startsWith("company:")) ||
                 (ownerScope === "unassigned" && reassignTarget === "unassigned")
               }
               onClick={() => void confirmReassign()}
@@ -1276,6 +1299,197 @@ export function AssetPlanePanel({
         companies={companies}
         onChanged={refresh}
       />
+    </div>
+  );
+}
+
+function PlaneOverview({
+  plane,
+  overview,
+  overviewLoading,
+  summaryCards,
+  ownerLabel,
+  onOpenType,
+  onInspectCapability,
+  onManageSources,
+  onRefresh,
+}: {
+  plane: AssetPlaneKind;
+  overview: AssetPlaneOverview | null;
+  overviewLoading: boolean;
+  summaryCards: PlaneSummaryCard[];
+  ownerLabel: string;
+  onOpenType: (type: string) => void;
+  onInspectCapability: (capability: AssetPlaneCapability | null) => void;
+  onManageSources: () => void;
+  onRefresh: () => void;
+}) {
+  const types = React.useMemo(() => planeTypes(plane).filter((item) => item.key !== "overview"), [plane]);
+
+  if (!overview) {
+    return (
+      <div className="scrollbar-soft min-h-0 flex-1 space-y-3 overflow-y-auto pb-2">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {summaryCards.map((card) => (
+            <SummaryCard
+              key={card.key}
+              card={card}
+              loading={overviewLoading}
+              onClick={() => onOpenType(card.nextType)}
+            />
+          ))}
+        </div>
+        <Card className="flex min-h-56 items-center justify-center">
+          <div className="flex flex-col items-center gap-2 text-muted-foreground text-sm">
+            <RefreshCwIcon className={cn("size-5", overviewLoading && "animate-spin")} />
+            {overviewLoading
+              ? planeText("加载总览…", "Loading overview…")
+              : planeText("暂无总览数据", "No overview data.")}
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  const counts = overview.counts ?? {};
+  const capabilities = overview.capabilities ?? [];
+  const total = counts.total ?? 0;
+
+  return (
+    <div className="scrollbar-soft min-h-0 flex-1 space-y-3 overflow-y-auto pb-2">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {summaryCards.map((card) => (
+          <SummaryCard key={card.key} card={card} loading={false} onClick={() => onOpenType(card.nextType)} />
+        ))}
+      </div>
+
+      <div className="grid gap-3 xl:grid-cols-[1.3fr_1fr]">
+        <Card className="gap-0 py-0">
+          <CardHeader className="border-b px-4 py-3">
+            <div className="flex items-center justify-between gap-3">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <BoxesIcon className="size-4 text-sky-500" />
+                {planeText("资产类型分布", "Asset type distribution")}
+              </CardTitle>
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {planeText(`共 ${total} 项`, `${total} items`)}
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-1 p-2">
+            {types.map((item) => {
+              const count = counts[item.key] ?? 0;
+              const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+              const ready = count > 0 || planeTypeCountReady(plane, item.key, overview);
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onOpenType(item.key)}
+                  className="group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-muted/55"
+                >
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground">
+                    <item.icon className="size-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-xs">{item.label}</span>
+                      <span className="text-muted-foreground text-xs tabular-nums">
+                        {ready ? `${count} · ${pct}%` : planeText("未采集", "Not collected")}
+                      </span>
+                    </span>
+                    <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-muted">
+                      <span
+                        className="block h-full rounded-full bg-sky-500/70 transition-[width]"
+                        style={{ width: `${Math.max(count > 0 ? 2 : 0, pct)}%` }}
+                      />
+                    </span>
+                  </span>
+                  <ArrowRightIcon className="size-3.5 shrink-0 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+                </button>
+              );
+            })}
+          </CardContent>
+        </Card>
+
+        <div className="flex flex-col gap-3">
+          <Card className="gap-0 py-0">
+            <CardHeader className="border-b px-4 py-3">
+              <div className="flex items-center justify-between gap-3">
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <PlugZapIcon className="size-4 text-violet-500" />
+                  {planeText("采集能力", "Collection capabilities")}
+                </CardTitle>
+                <Button variant="outline" size="sm" className="h-7 px-2 text-[11px]" onClick={onManageSources}>
+                  <DatabaseIcon className="size-3" />
+                  {planeText("管理数据源", "Manage sources")}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-1 p-2">
+              {capabilities.length === 0 ? (
+                <p className="px-2 py-8 text-center text-muted-foreground text-xs">
+                  {planeText("暂无采集能力信息", "No capability information yet")}
+                </p>
+              ) : (
+                capabilities.map((capability) => {
+                  const meta = capabilityStateMeta(capability.state);
+                  const lastSuccess = capability.last_success_at
+                    ? formatShortDateTime(capability.last_success_at, { seconds: false, empty: "" })
+                    : "";
+                  const secondary = [capability.source_name, lastSuccess].filter(Boolean).join(" · ");
+                  return (
+                    <button
+                      key={capability.key}
+                      type="button"
+                      onClick={() => onInspectCapability(capability)}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors hover:bg-muted/55"
+                    >
+                      <span className={cn("size-2 shrink-0 rounded-full", meta.dot)} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-xs">
+                          {capabilityLabel(capability.key, capability.label)}
+                        </span>
+                        <span className="block truncate text-[11px] text-muted-foreground">
+                          {secondary ||
+                            planeText("点击查看能力状态与采集摘要", "Open capability status and collection summary")}
+                        </span>
+                      </span>
+                      <span className={cn("shrink-0 rounded px-1.5 py-0.5 text-[10px]", meta.badge)}>{meta.label}</span>
+                    </button>
+                  );
+                })
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="gap-0 py-0">
+            <CardContent className="flex flex-wrap items-center justify-between gap-2 p-3">
+              <div className="flex min-w-0 items-center gap-2 text-xs">
+                <WaypointsIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="text-muted-foreground">{planeText("当前归属", "Owner scope")}</span>
+                <span className="truncate font-medium">{ownerLabel}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {overview.missing_count > 0 && (
+                  <Badge
+                    variant="outline"
+                    className="border-amber-500/25 bg-amber-500/8 text-[10px] text-amber-700 dark:text-amber-400"
+                  >
+                    <TriangleAlertIcon className="size-3" />
+                    {planeText("待补全 ", "Pending fields ")}
+                    {overview.missing_count}
+                  </Badge>
+                )}
+                <Button variant="outline" size="sm" className="h-8" onClick={onRefresh}>
+                  <RefreshCwIcon className={cn("size-3.5", overviewLoading && "animate-spin")} />
+                  {planeText("刷新", "Refresh")}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
     </div>
   );
 }
@@ -2061,18 +2275,35 @@ function columnsFor(plane: AssetPlaneKind, type: string): ColumnDef[] {
   }
 }
 
+function PlaneTableHeader({ columns }: { columns: ColumnDef[] }) {
+  return (
+    <TableHeader className="[&_th]:sticky [&_th]:top-0 [&_th]:z-20 [&_th]:bg-card">
+      <TableRow className="hover:bg-transparent">
+        {columns.map((column) => (
+          <TableHead
+            key={column.key}
+            className={cn("font-medium text-[11px] text-muted-foreground uppercase tracking-wide", column.className)}
+          >
+            {column.label}
+          </TableHead>
+        ))}
+      </TableRow>
+    </TableHeader>
+  );
+}
+
 function PlaneTableCell({ plane, column, item }: { plane: AssetPlaneKind; column: string; item: AssetPlaneItem }) {
   switch (column) {
     case "asset": {
       const Icon = planeTypeIcon(plane, item.kind);
       return (
-        <div className="flex min-w-0 items-start gap-2">
-          <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted/50 text-muted-foreground">
-            <Icon className="size-3.5" />
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-transparent bg-muted text-muted-foreground">
+            <Icon className="size-4" />
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="truncate font-medium text-xs" title={item.name}>
+              <span className="block truncate font-mono font-medium text-xs" title={item.name}>
                 {item.name}
               </span>
               {item.has_missing && (
@@ -2083,7 +2314,7 @@ function PlaneTableCell({ plane, column, item }: { plane: AssetPlaneKind; column
               )}
             </div>
             {item.secondary && item.secondary !== item.name && (
-              <div className="truncate text-[11px] text-muted-foreground" title={item.secondary}>
+              <div className="mt-0.5 truncate text-[11px] text-muted-foreground" title={item.secondary}>
                 {item.secondary}
               </div>
             )}

@@ -230,6 +230,12 @@ func (s *Server) toolListTasks() actool.CoreTool {
 				if t.ParentRef != "" {
 					row["parent_ref"] = t.ParentRef
 				}
+				if t.CategoryName != "" {
+					row["category_name"] = t.CategoryName
+				}
+				if t.CategorySource != "" {
+					row["category_source"] = t.CategorySource
+				}
 				llmState := t.llmStateSnapshot()
 				if llmState.ProfileID == nil {
 					row["llm_profile"] = "(active profile)"
@@ -274,6 +280,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"parent_ref":             strParam("optional: parent task id (for parent-child linking)"),
 			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("optional: ids of source tasks to inherit read-only (at most %d). The subtask may read the assets/conclusions those tasks already explored as its starting point; unlike parent_ref's plain parent-child pointer, this is content inheritance.", db.MaxTaskSourceCount)},
 			"company_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("optional: ids of companies to link to this task at creation (at most %d). Populates task_scope from the linked companies and makes the task visible in company-filtered views.", db.MaxTaskCompanyCount)},
+			"category_mode":          map[string]any{"type": "string", "enum": []string{"auto", "manual", "none"}, "description": "optional: auto (default) detects one of the built-in task categories from description and goal; manual requires category_key; none leaves the subtask uncategorized. Category metadata never affects execution."},
+			"category_key":           map[string]any{"type": "string", "enum": []string{db.TaskCategoryKeyComprehensive, db.TaskCategoryKeyAssetDiscovery, db.TaskCategoryKeyVulnerabilityTest, db.TaskCategoryKeyInternalPentest}, "description": "optional: built-in category key, used only with category_mode=manual. comprehensive=综合渗透, asset_discovery=资产发现, vulnerability_testing=漏洞测试, internal_pentest=内网渗透."},
 			"llm_profile_id":         map[string]any{"type": "integer", "description": "optional: the LLM profile id this subtask's planner/worker uses (see list_llm_profiles); empty inherits the parent task, then falls back to the global active profile"},
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
@@ -286,6 +294,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				ParentRef            string          `json:"parent_ref"`
 				SourceTaskIDs        []string        `json:"source_task_ids"`
 				CompanyIDs           []int64         `json:"company_ids"`
+				CategoryMode         string          `json:"category_mode"`
+				CategoryKey          string          `json:"category_key"`
 				LLMProfileID         json.RawMessage `json:"llm_profile_id"`
 				TimeoutSeconds       int             `json:"timeout_seconds"`
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
@@ -317,6 +327,39 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				}
 				seenSources[id] = true
 				sourceIDs = append(sourceIDs, id)
+			}
+			categoryMode := strings.ToLower(strings.TrimSpace(a.CategoryMode))
+			categoryKey := strings.TrimSpace(a.CategoryKey)
+			if categoryMode == "" {
+				if categoryKey != "" {
+					categoryMode = "manual"
+				} else {
+					categoryMode = "auto"
+				}
+			}
+			var categoryAssignment newTaskCategoryAssignment
+			switch categoryMode {
+			case "manual":
+				if categoryKey == "" {
+					return actool.Errorf("category_key is required in manual category mode"), nil
+				}
+				assignment, err := s.explicitTaskCategoryBySystemKey(categoryKey, db.TaskCategorySourceAgent)
+				if err != nil {
+					return actool.Errorf(fmt.Sprintf("unknown task category_key %q", categoryKey)), nil
+				}
+				categoryAssignment = assignment
+			case "auto":
+				if categoryKey != "" {
+					return actool.Errorf("category_key must be omitted in auto category mode"), nil
+				}
+				categoryAssignment = s.autoTaskCategory("", a.Description, a.Goal)
+			case "none":
+				if categoryKey != "" {
+					return actool.Errorf("category_key must be omitted in none category mode"), nil
+				}
+				categoryAssignment = newTaskCategoryAssignment{Source: db.TaskCategorySourceUncategorized}
+			default:
+				return actool.Errorf("category_mode must be auto, manual, or none"), nil
 			}
 			companyIDs, err := db.NormalizeTaskCompanyIDs(a.CompanyIDs)
 			if err != nil {
@@ -378,16 +421,21 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				}
 			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
-				SourceTaskIDs:        sourceIDs,
-				CompanyIDs:           companyIDs,
-				CompanyScopeByAgent:  true,
-				CompanyScopeCallerID: callerID,
-				LLMProfileIDs:        llmIDs,
-				TimeoutSeconds:       a.TimeoutSeconds,
-				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
-				InterceptRules:       blockRules,
-				TargetGate:           gate,
-				CreatedByUserID:      createdBy,
+				CategoryID:                categoryAssignment.CategoryID,
+				CategorySource:            categoryAssignment.Source,
+				CategoryConfidence:        categoryAssignment.Confidence,
+				CategoryReason:            categoryAssignment.Reason,
+				CategoryClassifierVersion: categoryAssignment.ClassifierVersion,
+				SourceTaskIDs:             sourceIDs,
+				CompanyIDs:                companyIDs,
+				CompanyScopeByAgent:       true,
+				CompanyScopeCallerID:      callerID,
+				LLMProfileIDs:             llmIDs,
+				TimeoutSeconds:            a.TimeoutSeconds,
+				PlanHeartbeatSeconds:      a.PlanHeartbeatSeconds,
+				InterceptRules:            blockRules,
+				TargetGate:                gate,
+				CreatedByUserID:           createdBy,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

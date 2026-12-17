@@ -50,6 +50,9 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { useFindingReportLanguage } from "./finding-report-language";
+import { FindingReportLanguageToggle } from "./finding-report-language-toggle";
+
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 
 export const FINDING_STATUSES: FindingStatus[] = [
@@ -137,7 +140,110 @@ export interface FindingEdit {
   severity: Severity;
 }
 
-export type FindingReport = { status: "loading" | "done" | "error"; text: string };
+export type FindingReport = {
+  status: "loading" | "done" | "error";
+  text: string;
+  textZh?: string;
+  zhStatus?: "idle" | "loading" | "error";
+  zhError?: string;
+  stale?: boolean;
+};
+
+function ExpandedFindingReport({
+  report,
+  rowKey,
+  onGenerateZh,
+}: {
+  report?: FindingReport;
+  rowKey: string;
+  onGenerateZh: () => void;
+}) {
+  const { language, following, selectLanguage, followInterface } = useFindingReportLanguage(rowKey);
+  const source = report ? report.text : "";
+  const translated = source && !report?.stale ? (report?.textZh ?? "") : "";
+  const shownLanguage = language === "zh" && translated ? "zh" : "en";
+  const shownText = shownLanguage === "zh" ? translated : source;
+  const generating = report?.zhStatus === "loading";
+  const translationError = report?.zhStatus === "error" ? (report?.zhError ?? "") : "";
+
+  const generateZh = React.useCallback(() => {
+    selectLanguage("zh");
+    onGenerateZh();
+  }, [onGenerateZh, selectLanguage]);
+
+  if (!report || report.status === "loading") {
+    return <p className="text-xs text-muted-foreground">{t("Loading…")}</p>;
+  }
+  if (report.status === "error") {
+    return <p className="text-xs text-muted-foreground">{t("Failed to load the report.")}</p>;
+  }
+  if (!source.trim()) {
+    return <p className="text-xs text-muted-foreground">{t("No detailed report yet.")}</p>;
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="flex items-center gap-2">
+          <FileTextIcon className="size-3.5" />
+          {t("Detailed report")}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {translated && !report.stale && (
+            <FindingReportLanguageToggle value={shownLanguage} onValueChange={selectLanguage} compact />
+          )}
+          {!translated && !report.stale && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              disabled={generating}
+              onClick={generateZh}
+            >
+              {generating && <Spinner className="size-3" />}
+              {translationError ? t("Retry") : t("Chinese report")}
+            </Button>
+          )}
+          {!following && translated && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              onClick={followInterface}
+              title={t("Report language")}
+            >
+              {t("Auto")}
+            </Button>
+          )}
+          {shownText.trim() && (
+            <CopyButton
+              text={shownText}
+              successMessage={t("Detailed report copied")}
+              variant="ghost"
+              className="h-6 px-2 text-xs"
+            />
+          )}
+        </div>
+      </div>
+      {generating && (
+        <p role="status" aria-live="polite" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Spinner className="size-3" />
+          {t("Generating Chinese report…")}
+        </p>
+      )}
+      {translationError && (
+        <p className="text-destructive text-xs">
+          {t("Failed to generate the Chinese report: {error}", { error: translationError })}
+        </p>
+      )}
+      <div className="min-w-0 break-words rounded-md border bg-background px-3 py-2 [&_pre]:whitespace-pre-wrap">
+        <Markdown text={shownText} />
+      </div>
+    </div>
+  );
+}
 
 // Exploration node ids are only unique inside a task. Prefer the persisted
 // finding id and otherwise namespace the node id by task so editing one group
@@ -162,6 +268,7 @@ interface FindingsTableProps {
   expandedKey: string | null;
   onToggleRow: (finding: Finding) => void;
   reports: Record<string, FindingReport>;
+  onGenerateReportZh: (finding: Finding, rowKey: string) => void;
   edit: FindingEdit | null;
   onEditChange: React.Dispatch<React.SetStateAction<FindingEdit | null>>;
   saving: boolean;
@@ -188,6 +295,7 @@ export function FindingsTable({
   expandedKey,
   onToggleRow,
   reports,
+  onGenerateReportZh,
   edit,
   onEditChange,
   saving,
@@ -510,39 +618,11 @@ export function FindingsTable({
 
                       {/* Detailed report (Markdown): lazily loaded by finding_id on expand, viewable without entering the detail page. */}
                       {f.finding_id && (
-                        <div className="flex flex-col gap-1.5">
-                          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                            <span className="flex items-center gap-2">
-                              <FileTextIcon className="size-3.5" />
-                              {t("Detailed report")}
-                            </span>
-                            {reports[rowKey]?.status === "done" && reports[rowKey]?.text.trim() && (
-                              <CopyButton
-                                text={reports[rowKey]?.text}
-                                successMessage={t("Detailed report copied")}
-                                variant="ghost"
-                                className="h-6 px-2 text-xs"
-                              />
-                            )}
-                          </div>
-                          {(() => {
-                            const rep = reports[rowKey];
-                            if (!rep || rep.status === "loading")
-                              return <p className="text-xs text-muted-foreground">{t("Loading…")}</p>;
-                            if (rep.status === "error")
-                              return <p className="text-xs text-muted-foreground">{t("Failed to load the report.")}</p>;
-                            if (!rep.text.trim())
-                              return <p className="text-xs text-muted-foreground">{t("No detailed report yet.")}</p>;
-                            return (
-                              // break-words inherits into paragraphs/lists; pre additionally gets
-                              // whitespace-pre-wrap so code blocks wrap too — otherwise long code lines/URLs
-                              // would stretch the colSpan cell and push the whole table into horizontal scrolling.
-                              <div className="min-w-0 break-words rounded-md border bg-background px-3 py-2 [&_pre]:whitespace-pre-wrap">
-                                <Markdown text={rep.text} />
-                              </div>
-                            );
-                          })()}
-                        </div>
+                        <ExpandedFindingReport
+                          report={reports[rowKey]}
+                          rowKey={rowKey}
+                          onGenerateZh={() => onGenerateReportZh(f, rowKey)}
+                        />
                       )}
                     </div>
                   </TableCell>

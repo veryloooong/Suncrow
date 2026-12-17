@@ -14,11 +14,11 @@
 #   1. Tightens KEY_DIR to 0700 and creates staged keys with umask 077 (0600).
 #   2. When a database DSN is configured (and --files-only is not set), decrypts
 #      all encrypted DB columns with the old secret.key, re-encrypts them with
-#      the new secret.key, and increments auth.password_version in ONE atomic
+#      the new secret.key, and revokes every active user session in ONE atomic
 #      PostgreSQL transaction BEFORE moving the new secret.key into place.
 #      If the DB transaction fails, neither key file is replaced.
 #   3. Replaces jwt.key and secret.key via POSIX atomic rename (mv within KEY_DIR).
-#   4. Invalidates every existing JWT session (new signing key + bumped auth.password_version).
+#   4. Invalidates every existing JWT session (new signing key + revoked user_sessions).
 #      Restart the suncrow server process/container after rotation so it reloads jwt.key & secret.key.
 set -euo pipefail
 umask 077

@@ -706,12 +706,29 @@ func reopenGoalsProvedByNodeTx(ctx context.Context, tx *sql.Tx, nodeID int64) er
 func SetFindingStatusTx(ctx context.Context, tx *sql.Tx, id int64, status string) (from string, found bool, changed bool, notified bool, err error) {
 	var (
 		vulnclass, name, severity, summary string
-		taskID, nodeID                     sql.NullInt64
+		fingerprint, dedupKey              string
+		taskID, nodeID, duplicateOf        sql.NullInt64
 		assetIDs                           []byte
+		dedupBypass                        bool
 	)
-	scanErr := tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status, node_id
+	scanErr := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(dedup_key,''),COALESCE(fingerprint,'')), dedup_bypass
+FROM findings WHERE id=$1`, id).Scan(&fingerprint, &dedupBypass)
+	if scanErr == sql.ErrNoRows {
+		return "", false, false, false, nil
+	}
+	if scanErr != nil {
+		return "", false, false, false, scanErr
+	}
+	if fingerprint != "" && !dedupBypass {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fingerprint); err != nil {
+			return "", false, false, false, err
+		}
+	}
+	scanErr = tx.QueryRowContext(ctx, `SELECT vulnclass, name, severity, summary, task_id, asset_ids, status, node_id,
+COALESCE(fingerprint,''), dedup_key, duplicate_of, dedup_bypass
 FROM findings WHERE id=$1 FOR UPDATE`, id).
-		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from, &nodeID)
+		Scan(&vulnclass, &name, &severity, &summary, &taskID, &assetIDs, &from, &nodeID,
+			&fingerprint, &dedupKey, &duplicateOf, &dedupBypass)
 	if scanErr == sql.ErrNoRows {
 		return "", false, false, false, nil
 	}
@@ -727,10 +744,40 @@ FROM findings WHERE id=$1 FOR UPDATE`, id).
 	if _, err := tx.ExecContext(ctx, `UPDATE findings SET status=$2 WHERE id=$1`, id, status); err != nil {
 		return from, true, false, false, err
 	}
+	if dedupKey != "" && dismissesFindingDedup(status) {
+		if err := releaseFindingDedupKey(tx, id, dedupKey); err != nil {
+			return from, true, false, false, err
+		}
+	}
+	if dedupKey == "" && !duplicateOf.Valid && !dedupBypass && !dismissesFindingDedup(status) && fingerprint != "" {
+		canonicalID, err := restoreFindingDedupKey(tx, id, fingerprint)
+		if err != nil {
+			return from, true, false, false, err
+		}
+		if canonicalID > 0 {
+			duplicateOf = sql.NullInt64{Int64: canonicalID, Valid: true}
+		}
+	}
 	if nodeID.Valid {
 		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
 			SET payload = jsonb_set(payload, '{status}', to_jsonb($1::text))
 			WHERE id = $2`, status, nodeID.Int64); err != nil {
+			return from, true, false, false, err
+		}
+		if duplicateOf.Valid {
+			var canonicalNodeID sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT node_id FROM findings WHERE id=$1`, duplicateOf.Int64).Scan(&canonicalNodeID); err != nil {
+				return from, true, false, false, err
+			}
+			patch := map[string]any{"duplicate_of": duplicateOf.Int64}
+			if canonicalNodeID.Valid {
+				patch["duplicate_of_node_id"] = canonicalNodeID.Int64
+			}
+			patchJSON, _ := json.Marshal(patch)
+			if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=payload || $1::jsonb WHERE id=$2`, string(patchJSON), nodeID.Int64); err != nil {
+				return from, true, false, false, err
+			}
+		} else if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=payload-'duplicate_of'-'duplicate_of_node_id' WHERE id=$1`, nodeID.Int64); err != nil {
 			return from, true, false, false, err
 		}
 		if FindingStatusInvalidatesGoal(status) {

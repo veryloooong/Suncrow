@@ -311,16 +311,18 @@ func writeAccessError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusInternalServerError, "unknown access error")
 	case errors.Is(err, db.ErrPostexSessionNotFound), errors.Is(err, db.ErrPostexActionNotFound),
 		errors.Is(err, db.ErrWebShellConnectionNotFound), errors.Is(err, db.ErrC2ProviderNotFound),
-		errors.Is(err, db.ErrPostexArtifactNotFound):
+		errors.Is(err, db.ErrPostexArtifactNotFound), errors.Is(err, db.ErrC2ListenerNotFound),
+		errors.Is(err, db.ErrC2PayloadNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, db.ErrPostexNotC2), errors.Is(err, db.ErrWebShellConnectionInvalid),
 		errors.Is(err, db.ErrC2ProviderInvalid), errors.Is(err, db.ErrAccessTargetMismatch),
 		errors.Is(err, db.ErrTaskEgressDisabled), errors.Is(err, db.ErrAccessSecretInvalid),
 		errors.Is(err, db.ErrPostexAttribution), errors.Is(err, db.ErrPostexAttachmentMismatch),
 		errors.Is(err, db.ErrPostexAttributionManual), errors.Is(err, db.ErrPostexArtifactInvalid),
-		errors.Is(err, db.ErrPostexNotWebShell):
+		errors.Is(err, db.ErrPostexNotWebShell), errors.Is(err, db.ErrC2ListenerInvalid),
+		errors.Is(err, db.ErrC2PayloadInvalid):
 		writeErr(w, http.StatusUnprocessableEntity, err.Error())
-	case errors.Is(err, db.ErrC2ProviderDisabled):
+	case errors.Is(err, db.ErrC2ProviderDisabled), errors.Is(err, db.ErrC2PayloadConflict):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, db.ErrC2ProviderEnabled):
 		writeErr(w, http.StatusConflict, err.Error())

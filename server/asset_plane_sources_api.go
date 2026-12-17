@@ -33,6 +33,10 @@ func writeAssetPlaneSourceErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, "network scope not found")
 	case errors.Is(err, db.ErrAssetOwnerScopeNotFound):
 		writeErr(w, http.StatusNotFound, "owner scope not found")
+	case errors.Is(err, db.ErrIntranetCompanyRequired):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, db.ErrAssetPlaneOwnerConflict):
+		writeErr(w, http.StatusConflict, sanitizeAssetPlaneError(err.Error(), nil))
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		writeErr(w, http.StatusGatewayTimeout, "operation timed out")
 	default:
@@ -433,6 +437,58 @@ func (s *Server) assetPlaneNetworkScopeConfirm(w http.ResponseWriter, r *http.Re
 		}
 	}
 	item, err := store.ConfirmNetworkScope(scope, id, in)
+	if err != nil {
+		writeAssetPlaneSourceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, assetplane.RedactJSONValue(item))
+}
+
+func (s *Server) assetPlaneNetworkScopeReassignOwner(w http.ResponseWriter, r *http.Request) {
+	store := s.assetPlaneStore()
+	if store == nil {
+		writeErr(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	}
+	if r.PathValue("plane") != db.AssetPlaneIntranet {
+		writeErr(w, http.StatusBadRequest, "network scopes are available only in the intranet plane")
+		return
+	}
+	current, ok := s.ownerScopeForRequest(w, r)
+	if !ok {
+		return
+	}
+	if current.Kind != "company" && current.Kind != "unassigned" {
+		writeErr(w, http.StatusBadRequest, "a concrete owner_scope is required")
+		return
+	}
+	id, ok := assetPlaneID(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		OwnerScope string `json:"owner_scope"`
+		CompanyID  int64  `json:"company_id"`
+		Unassigned bool   `json:"unassigned"`
+	}
+	if err := decode(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON: "+sanitizeAssetPlaneError(err.Error(), nil))
+		return
+	}
+	target, err := store.ResolveOwnerScope(req.OwnerScope, req.CompanyID, req.Unassigned)
+	if err != nil {
+		if errors.Is(err, db.ErrAssetOwnerScopeNotFound) {
+			writeErr(w, http.StatusNotFound, "owner scope not found")
+		} else {
+			writeErr(w, http.StatusBadRequest, sanitizeAssetPlaneError(err.Error(), nil))
+		}
+		return
+	}
+	if target.Kind != "company" && target.Kind != "unassigned" {
+		writeErr(w, http.StatusBadRequest, "target owner scope must be a company or unassigned")
+		return
+	}
+	item, err := store.ReassignNetworkScopeOwner(current, id, target, s.approver(r))
 	if err != nil {
 		writeAssetPlaneSourceErr(w, err)
 		return

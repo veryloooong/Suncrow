@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -34,9 +35,9 @@ func TestFindingFingerprintCrossTaskIdentity(t *testing.T) {
 		t.Fatal("different evidence paths must not share an identity")
 	}
 
-	noAssetTaskA := findingFingerprint("XSS", "Reflected XSS", "high", "s", "e", nil, 1)
-	noAssetTaskB := findingFingerprint("XSS", "Reflected XSS", "high", "s", "e", nil, 2)
-	if noAssetTaskA == noAssetTaskB {
+	noAssetTaskA := findingFingerprint("XSS", "Reflected XSS", "high", "GET /login?id=1", "", nil, 1)
+	noAssetTaskB := findingFingerprint("XSS", "Reflected XSS", "high", "GET /login?id=2", "", nil, 2)
+	if noAssetTaskA == "" || noAssetTaskB == "" || noAssetTaskA == noAssetTaskB {
 		t.Fatal("unowned findings must not merge across tasks")
 	}
 }
@@ -105,5 +106,74 @@ func TestAddFindingDeduplicatesAcrossTasks(t *testing.T) {
 	}
 	if allTotal != 2 || len(all) != 2 {
 		t.Fatalf("include duplicates = total %d items %+v", allTotal, all)
+	}
+}
+
+func TestRepairHistoricalFindingDuplicatesAndRehomesDeletedRoot(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	class := fmt.Sprintf("dedup-repair-%d", time.Now().UnixNano())
+	assets := []int64{99000123}
+	input := RecordFindingInput{
+		VulnClass: class,
+		Name:      "Canonical SQL injection",
+		Severity:  SeverityHigh,
+		Summary:   "POST https://repair.example.test/api/login?user=first",
+		Evidence:  "POST https://repair.example.test/api/login?user=first returned 500",
+		AssetIDs:  assets,
+	}
+	fingerprint := FindingFingerprint(input)
+	if fingerprint == "" {
+		t.Fatal("expected a fingerprint for an asset-anchored endpoint")
+	}
+	insert := func(name, legacyKey, evidence string) int64 {
+		t.Helper()
+		var id int64
+		err := d.QueryRow(`INSERT INTO findings
+(vulnclass,name,severity,summary,evidence,worker,asset_ids,status,dedup_key)
+VALUES($1,$2,$3,$4,$5,'test',$6::jsonb,'pending',$7) RETURNING id`,
+			class, name, SeverityHigh, input.Summary, evidence, `[99000123]`, legacyKey).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	rootID := insert(input.Name, "legacy:"+class+":root", input.Evidence)
+	duplicateID := insert("Re-verified login SQLi", "legacy:"+class+":duplicate",
+		"POST https://REPAIR.example.test/api/login/?user=second returned 500")
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM findings WHERE id IN ($1,$2)`, rootID, duplicateID)
+	})
+	if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, findingDedupRepairSetting); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.repairFindingDedup(t.Context()); err != nil {
+		t.Fatalf("repair historical findings: %v", err)
+	}
+	var duplicateOf sql.NullInt64
+	var gotFingerprint, gotEvidence string
+	if err := d.QueryRow(`SELECT duplicate_of, fingerprint, evidence FROM findings WHERE id=$1`, duplicateID).
+		Scan(&duplicateOf, &gotFingerprint, &gotEvidence); err != nil {
+		t.Fatal(err)
+	}
+	if !duplicateOf.Valid || duplicateOf.Int64 != rootID || gotFingerprint != fingerprint ||
+		gotEvidence != "POST https://REPAIR.example.test/api/login/?user=second returned 500" {
+		t.Fatalf("repaired duplicate = parent %v fingerprint %q evidence %q", duplicateOf, gotFingerprint, gotEvidence)
+	}
+
+	if _, err := d.DeleteFinding(rootID); err != nil {
+		t.Fatalf("delete canonical finding: %v", err)
+	}
+	var promotedKey string
+	if err := d.QueryRow(`SELECT duplicate_of, dedup_key FROM findings WHERE id=$1`, duplicateID).
+		Scan(&duplicateOf, &promotedKey); err != nil {
+		t.Fatal(err)
+	}
+	if duplicateOf.Valid || promotedKey != fingerprint {
+		t.Fatalf("promoted observation parent=%v key=%q, want canonical root and %q", duplicateOf, promotedKey, fingerprint)
 	}
 }

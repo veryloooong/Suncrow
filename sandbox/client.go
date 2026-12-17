@@ -111,6 +111,18 @@ func runnerHTTPError(status int, raw []byte) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, msg)
 	case http.StatusConflict:
 		return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+	case http.StatusServiceUnavailable:
+		var envelope struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil && envelope.Code == runnerCodeTaskNetworkPoolExhausted {
+			if strings.TrimSpace(envelope.Error) != "" {
+				msg = strings.TrimSpace(envelope.Error)
+			}
+			return fmt.Errorf("%w: %s", ErrTaskNetworkPoolExhausted, msg)
+		}
+		return fmt.Errorf("%w: %s", ErrRunnerUnavailable, msg)
 	default:
 		return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, status, msg)
 	}

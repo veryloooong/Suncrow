@@ -151,8 +151,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if !s.requireStreamAccess(w, tok, perm.Operate) {
 		return
 	}
 	if s.browser == nil {
@@ -175,11 +174,14 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-ch:
+		case ev, open := <-ch:
+			if !open || !s.streamAllowed(tok, perm.Operate) {
+				return
+			}
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.streamAllowed(tok, perm.Operate) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

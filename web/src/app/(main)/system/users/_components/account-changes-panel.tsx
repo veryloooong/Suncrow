@@ -5,6 +5,7 @@ import * as React from "react";
 import {
   Ban,
   ChevronDown,
+  Download,
   KeyRound,
   LogOut,
   Pencil,
@@ -30,6 +31,8 @@ import { api } from "@/lib/api";
 import type { UserAuditEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { accountAuditDetailText } from "../_state/user-management-view";
+
 const ACTION_FILTERS = [
   { value: "all", label: "All account changes" },
   { value: "user.create", label: "Account created" },
@@ -43,17 +46,6 @@ const ACTION_FILTERS = [
   { value: "user.sessions_revoke_all", label: "All sessions revoked" },
   { value: "user.sessions_revoke_others", label: "Other sessions revoked" },
 ] as const;
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-}
-
-function roleName(value: unknown) {
-  if (value === "admin") return t("Administrator");
-  if (value === "viewer") return t("Viewer");
-  if (value === "operator") return t("Operator");
-  return typeof value === "string" ? value : "—";
-}
 
 function eventMeta(action: string) {
   switch (action) {
@@ -126,45 +118,6 @@ function eventMeta(action: string) {
   }
 }
 
-function detailText(event: UserAuditEvent) {
-  const before = record(event.before);
-  const after = record(event.after);
-
-  switch (event.action) {
-    case "user.create":
-      return typeof after?.role === "string"
-        ? t("Created with the {role} role.", { role: roleName(after.role) })
-        : t("Account created.");
-    case "user.role_change":
-      return t("Role changed to {role}.", { role: roleName(event.after) });
-    case "user.update":
-    case "user.profile_update": {
-      if (!before || !after) return t("Profile or role settings were updated.");
-      const changed: string[] = [];
-      if (before.display_name !== after.display_name) changed.push(t("Display name"));
-      if (before.email !== after.email) changed.push(t("Email"));
-      if (before.role !== after.role) {
-        changed.push(t("Role: {before} to {after}", { before: roleName(before.role), after: roleName(after.role) }));
-      }
-      return changed.length > 0 ? changed.join(" · ") : t("Profile or role settings were updated.");
-    }
-    case "user.disable":
-      return t("All active sessions were revoked.");
-    case "user.reset_password":
-      return t("The user must set a new password at the next sign-in.");
-    case "user.session_revoke":
-      return t("A sign-in session was revoked.");
-    case "user.sessions_revoke_all":
-    case "user.sessions_revoke_others":
-      if (typeof after?.revoked === "number") {
-        return t("Revoked {count} sessions.", { count: after.revoked });
-      }
-      return t("Sessions were revoked.");
-    default:
-      return t("Account settings were updated.");
-  }
-}
-
 export function AccountChangesPanel() {
   const [events, setEvents] = React.useState<UserAuditEvent[]>([]);
   const [next, setNext] = React.useState<{ cursor: number; before: string } | null>(null);
@@ -172,6 +125,7 @@ export function AccountChangesPanel() {
   const [action, setAction] = React.useState("all");
   const [loading, setLoading] = React.useState(true);
   const [loadingMore, setLoadingMore] = React.useState(false);
+  const [exporting, setExporting] = React.useState(false);
 
   const hasFilters = query.trim() !== "" || action !== "all";
 
@@ -218,6 +172,26 @@ export function AccountChangesPanel() {
       toast.error((err as Error).message);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function exportCSV() {
+    setExporting(true);
+    try {
+      const out = await api.adminAuditExport({
+        scope: "user",
+        query: query.trim(),
+        action: action === "all" ? "" : action,
+      });
+      if (out.truncated) {
+        toast.warning(t("Export truncated to {count} events", { count: out.exported }));
+      } else {
+        toast.success(t("Exported {count} events", { count: out.exported }));
+      }
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -273,6 +247,10 @@ export function AccountChangesPanel() {
                 <UserCog className="size-3.5" />
                 {t("{count} changes", { count: events.length })}
               </span>
+              <Button size="sm" variant="outline" onClick={() => void exportCSV()} disabled={exporting}>
+                {exporting ? <RefreshCw className="size-4 animate-spin" /> : <Download className="size-4" />}
+                {exporting ? t("Exporting…") : t("Export CSV")}
+              </Button>
               <RefreshButton busy={loading} onClick={() => void refresh()} />
             </div>
           </div>
@@ -335,8 +313,8 @@ export function AccountChangesPanel() {
                     </TableCell>
                     <TableCell className="align-top font-medium">{event.target || "—"}</TableCell>
                     <TableCell className="pr-4 align-top md:pr-6">
-                      <p className="line-clamp-2 text-muted-foreground text-xs" title={detailText(event)}>
-                        {detailText(event)}
+                      <p className="line-clamp-2 text-muted-foreground text-xs" title={accountAuditDetailText(event)}>
+                        {accountAuditDetailText(event)}
                       </p>
                     </TableCell>
                   </TableRow>

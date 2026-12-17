@@ -15,6 +15,7 @@ import (
 	"github.com/LCUstiEcho/suncrow/chatbridge"
 	"github.com/LCUstiEcho/suncrow/db"
 	"github.com/LCUstiEcho/suncrow/intercept"
+	"github.com/LCUstiEcho/suncrow/server/perm"
 )
 
 // Remote approvals of the chat bridges (issue #5, part 3). A pending
@@ -159,8 +160,29 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 		log.Printf("%s refused approval press in chat %s from user %s: bridge access changed", tag, req.ChatID, req.UserID)
 		return chatbridge.CallbackReply{Toast: "This button no longer works. Decide in Suncrow."}
 	}
-	by := bridgeApprover(req)
-	a, err := s.m.PG().UseChatBridgeApproval(ctx, req.Kind, req.ChatID, req.MessageID, approvalNonceHash(nonce), by, b.ConfigVersion)
+	link, err := s.m.PG().GetChatBridgeUserLink(ctx, req.Kind, req.UserID)
+	if err != nil {
+		log.Printf("%s check Suncrow link for chat user %s: %v", tag, req.UserID, err)
+		return chatbridge.CallbackReply{Toast: "Could not check the linked Suncrow account. Try again."}
+	}
+	if link == nil {
+		log.Printf("%s refused approval press in chat %s from user %s: no Suncrow account linked", tag, req.ChatID, req.UserID)
+		return chatbridge.CallbackReply{Toast: "Approval not allowed: ask an administrator to link your chat account to a Suncrow user."}
+	}
+	if link.UserDisabled {
+		log.Printf("%s refused approval press in chat %s from user %s: linked Suncrow user %s is disabled", tag, req.ChatID, req.UserID, link.Username)
+		return chatbridge.CallbackReply{Toast: "Approval not allowed: your linked Suncrow account is disabled."}
+	}
+	if !perm.ForRole(link.Role).Has(perm.ApproveTask) {
+		log.Printf("%s refused approval press in chat %s from user %s: linked Suncrow user %s lacks ApproveTask", tag, req.ChatID, req.UserID, link.Username)
+		return chatbridge.CallbackReply{Toast: "Approval not allowed: your linked Suncrow account cannot approve tasks."}
+	}
+	actor := db.ApprovalActor{
+		UserID:   link.UserID,
+		Username: link.Username,
+		Source:   "chat:" + req.Kind + ":" + req.ChatID,
+	}
+	a, err := s.m.PG().UseChatBridgeApproval(ctx, req.Kind, req.ChatID, req.MessageID, approvalNonceHash(nonce), actor.Username, b.ConfigVersion)
 	if err != nil {
 		log.Printf("%s check approval button in chat %s: %v", tag, req.ChatID, err)
 		return chatbridge.CallbackReply{Toast: "Could not check the button. Try again."}
@@ -171,7 +193,7 @@ func (s *Server) bridgeApprovalPress(ctx context.Context, req chatbridge.Request
 	}
 	verb := map[bool]string{true: "Allowed", false: "Blocked"}[allow]
 	var outcome string
-	err = s.m.interceptor.Decide(a.PendingID, allow, by, "chat "+req.Kind+":"+req.ChatID)
+	err = s.m.interceptor.DecideWithActor(a.PendingID, allow, actor)
 	switch {
 	case err == nil:
 		outcome = verb + " by " + bridgeUserLabel(req) + "."
@@ -223,12 +245,6 @@ func (s *Server) bridgeApprovalsLink() string {
 		return ""
 	}
 	return base + "/system/intercept/approvals"
-}
-
-// bridgeApprover is the approver recorded with the decision, next to the
-// web UI's account name: the chat app and the user's stable id.
-func bridgeApprover(req chatbridge.Request) string {
-	return req.Kind + ":" + req.UserID
 }
 
 func bridgeUserLabel(req chatbridge.Request) string {

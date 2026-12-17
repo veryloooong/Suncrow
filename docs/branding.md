@@ -56,7 +56,7 @@ properties (colours, borders, shadows and chart colours). They do not change rou
 permissions or component behaviour. The selected preset is stored in the client cookie and
 applied before first paint by the theme boot script.
 
-Light and dark comparison captures for all 11 presets live in `screenshots/themes/`; the Themes
+Light and dark comparison captures for all 11 presets live in `screenshots/v2/themes/`; the Themes
 section of the README embeds them as a collapsible gallery. Add a matching capture when you add
 a preset.
 

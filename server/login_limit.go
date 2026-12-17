@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Login attempts are limited per client IP, never per account: a per-account
@@ -20,6 +24,20 @@ const (
 	loginMaxBlock    = 15 * time.Minute // cap on the block; an entry idle this long is dropped
 	loginSweepEvery  = time.Minute      // how often stale entries are swept
 	loginMaxEntries  = 10000            // hard cap on tracked IPs
+)
+
+// Per-username backoff runs alongside the per-IP limit. It matters when an
+// attacker rotates source addresses: repeated failures for one account make
+// the next attempt wait, without ever clearing the failure count until a
+// success or the window ends. Rejected attempts do not extend a block, so
+// flooding the endpoint cannot lock an account indefinitely.
+const (
+	loginAccountMaxFailures = 5
+	loginAccountWindow      = 15 * time.Minute
+	loginAccountBaseDelay   = 2 * time.Second
+	loginAccountMaxDelay    = 5 * time.Minute
+	loginAccountSweepEvery  = time.Minute
+	loginAccountMaxEntries  = 10000
 )
 
 type loginEntry struct {
@@ -43,6 +61,159 @@ type loginLimiter struct {
 
 func newLoginLimiter(now func() time.Time) *loginLimiter {
 	return &loginLimiter{now: now, entries: map[string]*loginEntry{}}
+}
+
+type usernameEntry struct {
+	failures     int
+	windowStart  time.Time
+	blockedUntil time.Time
+	lastSeen     time.Time
+}
+
+// usernameLimiter is a bounded, LRU-evicting progressive backoff keyed by the
+// normalized username (hashed to cap memory per key).
+type usernameLimiter struct {
+	mu        sync.Mutex
+	now       func() time.Time
+	entries   map[string]*usernameEntry
+	lastSweep time.Time
+}
+
+func newUsernameLimiter(now func() time.Time) *usernameLimiter {
+	return &usernameLimiter{now: now, entries: map[string]*usernameEntry{}}
+}
+
+func loginUsernameKey(username string) string {
+	normalized := strings.ToLower(norm.NFC.String(strings.TrimSpace(username)))
+	if normalized == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
+}
+
+// allow reports whether a username may be attempted now, and for how long it
+// must wait when it may not. It never extends an active block.
+func (l *usernameLimiter) allow(username string) time.Duration {
+	if l == nil {
+		return 0
+	}
+	key := loginUsernameKey(username)
+	if key == "" {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	l.sweep(now)
+	e := l.entries[key]
+	if e == nil {
+		return 0
+	}
+	e.lastSeen = now
+	if now.Before(e.blockedUntil) {
+		return e.blockedUntil.Sub(now)
+	}
+	if now.Sub(e.windowStart) >= loginAccountWindow {
+		delete(l.entries, key)
+	}
+	return 0
+}
+
+// fail records one failed password attempt and returns the new backoff, if
+// this failure reached the threshold.
+func (l *usernameLimiter) fail(username string) time.Duration {
+	if l == nil {
+		return 0
+	}
+	key := loginUsernameKey(username)
+	if key == "" {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	l.sweep(now)
+	e := l.entries[key]
+	if e == nil {
+		if len(l.entries) >= loginAccountMaxEntries {
+			l.evictOldest()
+		}
+		e = &usernameEntry{windowStart: now}
+		l.entries[key] = e
+	}
+	if now.Sub(e.windowStart) >= loginAccountWindow {
+		e.failures = 0
+		e.windowStart = now
+		e.blockedUntil = time.Time{}
+	}
+	e.failures++
+	e.lastSeen = now
+	if e.failures < loginAccountMaxFailures {
+		return 0
+	}
+	delay := loginAccountBaseDelay
+	for steps := e.failures - loginAccountMaxFailures; steps > 0 && delay < loginAccountMaxDelay; steps-- {
+		if delay > loginAccountMaxDelay/2 {
+			delay = loginAccountMaxDelay
+			break
+		}
+		delay *= 2
+	}
+	delay = min(delay, loginAccountMaxDelay)
+	e.blockedUntil = now.Add(delay)
+	return delay
+}
+
+func (l *usernameLimiter) reset(username string) {
+	if l == nil {
+		return
+	}
+	key := loginUsernameKey(username)
+	if key == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.entries, key)
+}
+
+func (l *usernameLimiter) sweep(now time.Time) {
+	if now.Sub(l.lastSweep) < loginAccountSweepEvery {
+		return
+	}
+	l.lastSweep = now
+	for key, e := range l.entries {
+		if !now.Before(e.blockedUntil) && now.Sub(e.lastSeen) >= loginAccountWindow {
+			delete(l.entries, key)
+		}
+	}
+}
+
+func (l *usernameLimiter) evictOldest() {
+	now := l.now()
+	var oldest string
+	var at time.Time
+	found := false
+	for key, e := range l.entries {
+		if now.Before(e.blockedUntil) {
+			continue
+		}
+		if !found || e.lastSeen.Before(at) {
+			oldest, at, found = key, e.lastSeen, true
+		}
+	}
+	if !found {
+		var until time.Time
+		for key, e := range l.entries {
+			if oldest == "" || e.blockedUntil.Before(until) {
+				oldest, until = key, e.blockedUntil
+			}
+		}
+	}
+	if oldest != "" {
+		delete(l.entries, oldest)
+	}
 }
 
 // allow records one attempt from ip. It returns 0 when the attempt may go on,

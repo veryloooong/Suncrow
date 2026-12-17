@@ -47,6 +47,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/api-fetch";
 import { formatShortDateTime } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
@@ -822,10 +823,49 @@ export default function FindingsPage() {
       dispatch({ type: "reportLoadStarted", key });
       api
         .getFinding(fid)
-        .then((full) => dispatch({ type: "reportLoaded", key, text: full.report ?? "" }))
+        .then((full) =>
+          dispatch({
+            type: "reportLoaded",
+            key,
+            text: full.report ?? "",
+            textZh: full.report_zh ?? "",
+            stale: full.report_stale,
+          }),
+        )
         .catch(() => dispatch({ type: "reportLoadFailed", key }));
     },
     [expanded, reports],
+  );
+
+  const generateReportZh = React.useCallback(
+    async (f: Finding, key: string) => {
+      if (!f.finding_id) return;
+      const report = reports[key];
+      if (!report || report.status !== "done" || report.zhStatus === "loading" || report.stale) return;
+      dispatch({ type: "reportZhStarted", key });
+      try {
+        const result = await api.ensureFindingReportZH(f.finding_id);
+        dispatch({ type: "reportZhLoaded", key, textZh: result.report_zh });
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 409) {
+          try {
+            const full = await api.getFinding(f.finding_id);
+            dispatch({
+              type: "reportLoaded",
+              key,
+              text: full.report ?? "",
+              textZh: full.report_zh ?? "",
+              stale: full.report_stale,
+            });
+            return;
+          } catch {
+            // Fall through to the surfaced translation error below.
+          }
+        }
+        dispatch({ type: "reportZhFailed", key, error: (e as Error).message });
+      }
+    },
+    [reports],
   );
 
   // saveEdit saves the expanded row's name/category/severity, writes back to the local list and refreshes stats (the category dropdown / severity counts may change).
@@ -944,6 +984,7 @@ export default function FindingsPage() {
     expandedKey: expanded,
     onToggleRow: toggleRow,
     reports,
+    onGenerateReportZh: generateReportZh,
     edit,
     onEditChange: setEdit,
     saving,

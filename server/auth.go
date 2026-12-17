@@ -342,6 +342,16 @@ func (s *Server) approver(r *http.Request) string {
 	return ""
 }
 
+// approvalActor resolves the human behind a decision for storage. Source is
+// the client address for web decisions or chat:<kind>:<chat_id> for chat
+// bridge decisions.
+func (s *Server) approvalActor(r *http.Request, source string) db.ApprovalActor {
+	if p := s.requestPrincipal(r); p != nil && p.User != nil {
+		return db.ApprovalActor{UserID: p.User.ID, Username: p.User.Username, Source: source}
+	}
+	return db.ApprovalActor{Username: s.approver(r), Source: source}
+}
+
 // extractToken reads the JWT from Authorization: Bearer only. URLs must never
 // carry reusable session credentials, including for SSE. A cookie is never a
 // session either: the browser attaches cookies to requests a foreign page makes,
@@ -971,15 +981,22 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func writeLoginLimited(w http.ResponseWriter, wait time.Duration) {
+	secs := int((wait + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
+}
+
 // loginUsers authenticates against users and creates a server-side session.
 // Unknown users, passwordless users and wrong passwords share one response;
 // only a caller who proved the password learns that the account is disabled.
 func (s *Server) loginUsers(w http.ResponseWriter, r *http.Request, pg *db.DB) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		writeErr(w, 429, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
+		writeLoginLimited(w, wait)
 		return
 	}
 	var req struct {
@@ -989,6 +1006,10 @@ func (s *Server) loginUsers(w http.ResponseWriter, r *http.Request, pg *db.DB) {
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, "Invalid request format")
+		return
+	}
+	if wait := s.accountLimit.allow(req.Username); wait > 0 {
+		writeLoginLimited(w, wait)
 		return
 	}
 	user, err := pg.GetUserByUsername(req.Username)
@@ -1001,6 +1022,7 @@ func (s *Server) loginUsers(w http.ResponseWriter, r *http.Request, pg *db.DB) {
 		hash = user.PasswordHash
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil || user == nil || user.PasswordHash == "" {
+		s.accountLimit.fail(req.Username)
 		reason := "invalid_credentials"
 		if user != nil && user.PasswordHash == "" {
 			reason = "password_not_set"
@@ -1011,6 +1033,7 @@ func (s *Server) loginUsers(w http.ResponseWriter, r *http.Request, pg *db.DB) {
 		return
 	}
 	if user.DisabledAt != nil {
+		s.accountLimit.fail(req.Username)
 		s.recordAuthAudit(r, nil, "anonymous", authActionLoginFailed, user.Username,
 			authFailureDetail("account_disabled", r))
 		writeErr(w, 403, "Account disabled")
@@ -1022,6 +1045,7 @@ func (s *Server) loginUsers(w http.ResponseWriter, r *http.Request, pg *db.DB) {
 	}
 	token, session, err := s.newUserSession(r, user, ttl)
 	if errors.Is(err, db.ErrUserDisabled) {
+		s.accountLimit.fail(req.Username)
 		s.recordAuthAudit(r, nil, "anonymous", authActionLoginFailed, user.Username,
 			authFailureDetail("account_disabled", r))
 		writeErr(w, 403, "Account disabled")
@@ -1033,6 +1057,7 @@ func (s *Server) loginUsers(w http.ResponseWriter, r *http.Request, pg *db.DB) {
 	}
 	_ = pg.MarkUserLogin(user.ID)
 	s.loginLimit.reset(ip)
+	s.accountLimit.reset(req.Username)
 	s.recordAuthAudit(r, &user.ID, user.Username, authActionLogin, user.Username, map[string]any{
 		"result":     "success",
 		"method":     "password",
@@ -1068,14 +1093,13 @@ func (s *Server) newUserSession(r *http.Request, user *db.User, ttl time.Duratio
 
 // login is authLogin past the data-source check; getSetting is pg.GetSetting,
 // a parameter so tests can run it without PostgreSQL. Every attempt counts
-// against the caller's IP (s.loginLimit, keyed by clientIP) and a successful
-// one clears it. There is no per-account lockout and no password length check here.
+// against the caller's IP (s.loginLimit, keyed by clientIP) and the username
+// backoff (s.accountLimit), and a successful one clears both. There is no
+// password length check here.
 func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(string) (string, bool, error)) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
-		secs := int((wait + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		writeErr(w, 429, fmt.Sprintf("Too many login attempts, try again in %d seconds", secs))
+		writeLoginLimited(w, wait)
 		return
 	}
 	var req struct {
@@ -1086,7 +1110,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 400, "Invalid request format")
 		return
 	}
+	if wait := s.accountLimit.allow(req.Username); wait > 0 {
+		writeLoginLimited(w, wait)
+		return
+	}
 	if req.Username != "Suncrow" {
+		s.accountLimit.fail(req.Username)
 		s.recordAuthAudit(r, nil, "anonymous", authActionLoginFailed, req.Username,
 			authFailureDetail("invalid_credentials", r))
 		writeErr(w, 401, "Incorrect username or password")
@@ -1098,18 +1127,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		return
 	}
 	if !ok || hash == "" {
+		s.accountLimit.fail(req.Username)
 		s.recordAuthAudit(r, nil, "anonymous", authActionLoginFailed, req.Username,
 			authFailureDetail("password_not_set", r))
 		writeErr(w, 403, "Password not initialized; set a password first")
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+		s.accountLimit.fail(req.Username)
 		s.recordAuthAudit(r, nil, "anonymous", authActionLoginFailed, req.Username,
 			authFailureDetail("invalid_credentials", r))
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
 	s.loginLimit.reset(ip)
+	s.accountLimit.reset(req.Username)
 	if s.pwdState.Load() == pwdUnreadable {
 		s.loadPasswordVersion()
 	}

@@ -16,15 +16,17 @@ import (
 // The panel-to-adapter protocol is newline-delimited JSON over a Unix socket.
 // Credentials ride in the request and are never persisted by the adapter.
 type adapterRequest struct {
-	ID          string   `json:"id"`
-	Op          string   `json:"op"`
-	Target      C2Target `json:"target"`
-	SessionKind string   `json:"session_kind,omitempty"`
-	ExternalID  string   `json:"external_id,omitempty"`
-	TargetOS    string   `json:"target_os,omitempty"`
-	Spec        TaskSpec `json:"spec,omitempty"`
-	TaskID      string   `json:"task_id,omitempty"`
-	Kind        string   `json:"kind,omitempty"`
+	ID          string           `json:"id"`
+	Op          string           `json:"op"`
+	Target      C2Target         `json:"target"`
+	SessionKind string           `json:"session_kind,omitempty"`
+	ExternalID  string           `json:"external_id,omitempty"`
+	TargetOS    string           `json:"target_os,omitempty"`
+	Spec        TaskSpec         `json:"spec,omitempty"`
+	Listener    *C2ListenerSpec `json:"listener,omitempty"`
+	Payload     *C2PayloadSpec  `json:"payload,omitempty"`
+	TaskID      string           `json:"task_id,omitempty"`
+	Kind        string           `json:"kind,omitempty"`
 }
 
 type adapterResponse struct {
@@ -34,6 +36,8 @@ type adapterResponse struct {
 	Health    C2Health                `json:"health,omitempty"`
 	Sessions  []db.C2SessionSnapshot  `json:"sessions,omitempty"`
 	Listeners []db.C2ListenerSnapshot `json:"listeners,omitempty"`
+	Listener  *db.C2ListenerSnapshot  `json:"listener,omitempty"`
+	Generated *C2GeneratedPayload     `json:"generated,omitempty"`
 	Outcome   C2RunOutcome            `json:"outcome,omitempty"`
 }
 
@@ -60,12 +64,17 @@ func (a *SocketC2Adapter) call(ctx context.Context, req adapterRequest) (*adapte
 	if timeout <= 0 {
 		timeout = 45 * time.Second
 	}
+	if req.Op == "payload_generate" {
+		timeout = 10 * time.Minute
+	}
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", a.SocketPath)
 	if err != nil {
 		return nil, fmt.Errorf("sliver adapter socket: %w", err)
 	}
 	defer conn.Close()
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	deadline := time.Now().Add(timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
@@ -112,6 +121,42 @@ func (a *SocketC2Adapter) SyncListeners(ctx context.Context, target C2Target) ([
 		return nil, err
 	}
 	return resp.Listeners, nil
+}
+
+func (a *SocketC2Adapter) StartListener(ctx context.Context, target C2Target, spec C2ListenerSpec) (db.C2ListenerSnapshot, error) {
+	resp, err := a.call(ctx, adapterRequest{Op: "listener_start", Target: target, Listener: &spec})
+	if err != nil {
+		return db.C2ListenerSnapshot{}, err
+	}
+	if resp.Listener == nil {
+		return db.C2ListenerSnapshot{}, errors.New("sliver adapter returned no listener snapshot")
+	}
+	return *resp.Listener, nil
+}
+
+func (a *SocketC2Adapter) StopListener(ctx context.Context, target C2Target, externalJobID string) error {
+	_, err := a.call(ctx, adapterRequest{Op: "listener_stop", Target: target, ExternalID: externalJobID})
+	return err
+}
+
+func (a *SocketC2Adapter) GeneratePayload(ctx context.Context, target C2Target, spec C2PayloadSpec) (C2GeneratedPayload, error) {
+	resp, err := a.call(ctx, adapterRequest{Op: "payload_generate", Target: target, Payload: &spec})
+	if err != nil {
+		return C2GeneratedPayload{}, err
+	}
+	if resp.Generated == nil {
+		return C2GeneratedPayload{}, errors.New("sliver adapter returned no generated payload")
+	}
+	return *resp.Generated, nil
+}
+
+func (a *SocketC2Adapter) DeletePayloadBuild(ctx context.Context, target C2Target, name string) error {
+	_, err := a.call(ctx, adapterRequest{
+		Op:      "payload_delete",
+		Target:  target,
+		Payload: &C2PayloadSpec{Name: name},
+	})
+	return err
 }
 
 func (a *SocketC2Adapter) Run(ctx context.Context, target C2Target, sessionKind, externalID, targetOS string, spec TaskSpec) (C2RunOutcome, error) {

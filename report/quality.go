@@ -26,6 +26,7 @@ type Quality struct {
 	Counterevidence       string
 	TrafficCount          int
 	RecordID              int64  // standalone findings-table id; 0 = no row
+	DuplicateOf           int64  // canonical standalone finding id; 0 = independent finding
 	Report                string // reporter-written detailed report body (Markdown)
 	EvidenceVersion       int64  // version of the evidence bound to the row
 	ReportEvidenceVersion int64  // evidence version the stored report was written against
@@ -75,6 +76,7 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		Counterevidence:       q.Counterevidence,
 		TrafficCount:          q.TrafficCount,
 		RecordID:              q.ID,
+		DuplicateOf:           int64Value(q.DuplicateOf),
 		Report:                q.Report,
 		EvidenceVersion:       q.EvidenceVersion,
 		ReportEvidenceVersion: q.ReportEvidenceVersion,
@@ -92,11 +94,19 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 		Counterevidence:       f.Counterevidence,
 		TrafficCount:          f.TrafficCount,
 		RecordID:              f.ID,
+		DuplicateOf:           int64Value(f.DuplicateOf),
 		Report:                f.Report,
 		EvidenceVersion:       f.EvidenceVersion,
 		ReportEvidenceVersion: f.ReportEvidenceVersion,
 		AssetRefs:             f.AssetRefs,
 	}
+}
+
+func int64Value(value *int64) int64 {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 // qualityBullets renders the proof-strength bullets (record id, PoE level,
@@ -117,6 +127,9 @@ func qualityBullets(q Quality, alwaysProof bool) string {
 	}
 	if q.RecordID > 0 {
 		fmt.Fprintf(&b, "- **Finding record**: #%d\n", q.RecordID)
+	}
+	if q.DuplicateOf > 0 {
+		fmt.Fprintf(&b, "- **Repeated observation of**: finding #%d\n", q.DuplicateOf)
 	}
 	if len(q.AssetRefs) > 0 {
 		names := make([]string, 0, len(q.AssetRefs))

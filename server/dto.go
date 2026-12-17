@@ -31,42 +31,47 @@ func rawString(raw json.RawMessage) string {
 
 // ---- Task (frontend "Task") ---- created_at as RFC3339, plus a derived status.
 type TaskDTO struct {
-	ID                 string             `json:"id"`
-	ExplorationID      int64              `json:"exploration_id"`
-	Name               string             `json:"name"` // optional task name; empty = unnamed
-	CategoryID         *int64             `json:"category_id,omitempty"`
-	CategoryName       string             `json:"category_name,omitempty"`
-	Pinned             bool               `json:"pinned"`
-	PinnedAt           string             `json:"pinned_at,omitempty"`
-	Description        string             `json:"description"`
-	Goal               string             `json:"goal"`
-	Status             string             `json:"status"` // created | running | paused | done | failed
-	CreatedAt          string             `json:"created_at"`
-	CreatedUnix        int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
-	CompletedAt        string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
-	CompletedUnix      int64              `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
-	LastActivity       int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
-	Paused             bool               `json:"paused"`
-	Queued             bool               `json:"queued"`
-	Tokens             TokenTotalDTO      `json:"tokens"` // whole-task token consumption
-	GoalsTotal         int                `json:"goals_total"`
-	GoalsMet           int                `json:"goals_met"`
-	InFlight           int                `json:"in_flight"`                // number of running Workers (intents with state=running)
-	Findings           FindingSeverityDTO `json:"findings"`                 // findings registered for this task (findings table, bucketed by severity)
-	LLMProfileID       *int64             `json:"llm_profile_id,omitempty"` // LLM profile used for this task; nil = default
-	LLMProfileIDs      []int64            `json:"llm_profile_ids"`
-	ActiveLLMProfileID *int64             `json:"active_llm_profile_id,omitempty"`
-	LLMRotate          bool               `json:"llm_rotate"`
-	LLMFailoverState   string             `json:"llm_failover_state"`
-	LLMFailoverReason  string             `json:"llm_failover_reason,omitempty"`
-	SourceTaskIDs      []string           `json:"source_task_ids"`
-	ArchiveBlockedBy   string             `json:"archive_blocked_by_task_id,omitempty"`
-	CompanyIDs         []int64            `json:"company_ids"`
-	CoverageEnabled    bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
-	PlanQuietMode      bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
-	TargetGate         bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
-	BudgetTokens       int64              `json:"budget_tokens"`    // per-task override: 0=inherit, -1=unlimited, >0=cap
-	BudgetTurns        int64              `json:"budget_turns"`
+	ID                        string             `json:"id"`
+	ExplorationID             int64              `json:"exploration_id"`
+	Name                      string             `json:"name"` // optional task name; empty = unnamed
+	CategoryID                *int64             `json:"category_id,omitempty"`
+	CategoryName              string             `json:"category_name,omitempty"`
+	CategorySource            string             `json:"category_source,omitempty"`
+	CategoryConfidence        *float64           `json:"category_confidence,omitempty"`
+	CategoryReason            string             `json:"category_reason,omitempty"`
+	CategoryClassifierVersion string             `json:"category_classifier_version,omitempty"`
+	CategoryClassifiedAt      string             `json:"category_classified_at,omitempty"`
+	Pinned                    bool               `json:"pinned"`
+	PinnedAt                  string             `json:"pinned_at,omitempty"`
+	Description               string             `json:"description"`
+	Goal                      string             `json:"goal"`
+	Status                    string             `json:"status"` // created | running | paused | done | failed
+	CreatedAt                 string             `json:"created_at"`
+	CreatedUnix               int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
+	CompletedAt               string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
+	CompletedUnix             int64              `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
+	LastActivity              int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
+	Paused                    bool               `json:"paused"`
+	Queued                    bool               `json:"queued"`
+	Tokens                    TokenTotalDTO      `json:"tokens"` // whole-task token consumption
+	GoalsTotal                int                `json:"goals_total"`
+	GoalsMet                  int                `json:"goals_met"`
+	InFlight                  int                `json:"in_flight"`                // number of running Workers (intents with state=running)
+	Findings                  FindingSeverityDTO `json:"findings"`                 // findings registered for this task (findings table, bucketed by severity)
+	LLMProfileID              *int64             `json:"llm_profile_id,omitempty"` // LLM profile used for this task; nil = default
+	LLMProfileIDs             []int64            `json:"llm_profile_ids"`
+	ActiveLLMProfileID        *int64             `json:"active_llm_profile_id,omitempty"`
+	LLMRotate                 bool               `json:"llm_rotate"`
+	LLMFailoverState          string             `json:"llm_failover_state"`
+	LLMFailoverReason         string             `json:"llm_failover_reason,omitempty"`
+	SourceTaskIDs             []string           `json:"source_task_ids"`
+	ArchiveBlockedBy          string             `json:"archive_blocked_by_task_id,omitempty"`
+	CompanyIDs                []int64            `json:"company_ids"`
+	CoverageEnabled           bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
+	PlanQuietMode             bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
+	TargetGate                bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	BudgetTokens              int64              `json:"budget_tokens"`    // per-task override: 0=inherit, -1=unlimited, >0=cap
+	BudgetTurns               int64              `json:"budget_turns"`
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -191,35 +196,40 @@ func taskDTO(t *Task, status string) TaskDTO {
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
 	return TaskDTO{
-		ID:                 t.ID,
-		ExplorationID:      t.ExpID,
-		Name:               lifecycle.Name,
-		CategoryID:         lifecycle.CategoryID,
-		CategoryName:       lifecycle.CategoryName,
-		Pinned:             lifecycle.PinnedAt > 0,
-		PinnedAt:           completedRFC(lifecycle.PinnedAt),
-		Description:        t.Description,
-		Goal:               t.Goal,
-		Status:             status,
-		CreatedAt:          rfc3339(time.Unix(t.CreatedAt, 0)),
-		CreatedUnix:        t.CreatedAt,
-		CompletedAt:        completedRFC(lifecycle.CompletedAt),
-		CompletedUnix:      lifecycle.CompletedAt,
-		Paused:             lifecycle.Paused,
-		Queued:             lifecycle.Queued,
-		LLMProfileID:       llmState.ProfileID,
-		LLMProfileIDs:      profileIDs,
-		ActiveLLMProfileID: llmState.ActiveID,
-		LLMRotate:          llmState.Rotate,
-		LLMFailoverState:   llmState.FailoverState,
-		LLMFailoverReason:  llmState.FailoverReason,
-		SourceTaskIDs:      sourceIDs,
-		CompanyIDs:         lifecycle.CompanyIDs,
-		CoverageEnabled:    t.CoverageEnabled,
-		PlanQuietMode:      t.PlanQuietMode,
-		TargetGate:         t.targetGate.Load(),
-		BudgetTokens:       t.BudgetTokens,
-		BudgetTurns:        t.BudgetTurns,
+		ID:                        t.ID,
+		ExplorationID:             t.ExpID,
+		Name:                      lifecycle.Name,
+		CategoryID:                lifecycle.CategoryID,
+		CategoryName:              lifecycle.CategoryName,
+		CategorySource:            lifecycle.CategorySource,
+		CategoryConfidence:        lifecycle.CategoryConfidence,
+		CategoryReason:            lifecycle.CategoryReason,
+		CategoryClassifierVersion: lifecycle.CategoryClassifierVersion,
+		CategoryClassifiedAt:      completedRFC(lifecycle.CategoryClassifiedAt),
+		Pinned:                    lifecycle.PinnedAt > 0,
+		PinnedAt:                  completedRFC(lifecycle.PinnedAt),
+		Description:               t.Description,
+		Goal:                      t.Goal,
+		Status:                    status,
+		CreatedAt:                 rfc3339(time.Unix(t.CreatedAt, 0)),
+		CreatedUnix:               t.CreatedAt,
+		CompletedAt:               completedRFC(lifecycle.CompletedAt),
+		CompletedUnix:             lifecycle.CompletedAt,
+		Paused:                    lifecycle.Paused,
+		Queued:                    lifecycle.Queued,
+		LLMProfileID:              llmState.ProfileID,
+		LLMProfileIDs:             profileIDs,
+		ActiveLLMProfileID:        llmState.ActiveID,
+		LLMRotate:                 llmState.Rotate,
+		LLMFailoverState:          llmState.FailoverState,
+		LLMFailoverReason:         llmState.FailoverReason,
+		SourceTaskIDs:             sourceIDs,
+		CompanyIDs:                lifecycle.CompanyIDs,
+		CoverageEnabled:           t.CoverageEnabled,
+		PlanQuietMode:             t.PlanQuietMode,
+		TargetGate:                t.targetGate.Load(),
+		BudgetTokens:              t.BudgetTokens,
+		BudgetTurns:               t.BudgetTurns,
 	}
 }
 
@@ -551,6 +561,9 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 			d.TrafficCount = m.TrafficCount
 			d.Assets = findingAssetDTOs(m.AssetIDs, assets)
 			d.AssetRefs = findingAssetRefDTOs(m.AssetRefs)
+			if m.DuplicateOf != nil {
+				d.DuplicateOf = i64s(*m.DuplicateOf)
+			}
 		}
 		out = append(out, d)
 	}

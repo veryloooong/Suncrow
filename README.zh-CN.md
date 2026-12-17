@@ -8,165 +8,196 @@
 <h1 align="center">Suncrow</h1>
 
 <p align="center">
-  <strong>带证据链的自主渗透测试平台。</strong>
+  <strong>带证据链的自主渗透测试，覆盖外网、内网与云资源域。</strong>
 </p>
 
 <p align="center">
-  自托管的攻击面情报与 AI 驱动渗透测试。<br>
-  规划器负责探索，Worker 执行真实工具，每条发现都绑定能证明它的资产、请求和响应。
+  自托管的攻击面情报、AI 驱动测试、原生扫描面、受控访问操作与可追溯证据链，<br>
+  全部收敛在一个操作员控制台中。
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0--dev-06b6d4?style=flat-square">
-  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0284c7?style=flat-square"></a>
+  <a href="LICENSE"><img alt="许可证：AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0284c7?style=flat-square"></a>
   <a href="https://github.com/LCUstiEcho/Suncrow/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/LCUstiEcho/Suncrow/ci.yml?branch=main&style=flat-square"></a>
-  <img alt="Go 1.26.11" src="https://img.shields.io/badge/Go-1.26.11-00ADD8?style=flat-square&logo=go&logoColor=white">
+  <img alt="状态：持续开发" src="https://img.shields.io/badge/status-active%20development-06b6d4?style=flat-square">
+  <img alt="Go 1.26.12" src="https://img.shields.io/badge/Go-1.26.12-00ADD8?style=flat-square&logo=go&logoColor=white">
   <img alt="PostgreSQL 16" src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white">
-  <img alt="Status: early development" src="https://img.shields.io/badge/status-early%20development-f59e0b?style=flat-square">
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#产品导览">产品导览</a> ·
-  <a href="#架构">架构</a> ·
-  <a href="#界面主题">界面主题</a> ·
-  <a href="#运维">运维</a> ·
-  <a href="#安全">安全</a>
+  <a href="#quick-start">快速开始</a> ·
+  <a href="#why-suncrow">为什么选择 Suncrow</a> ·
+  <a href="#highlights">工程亮点</a> ·
+  <a href="#product-map">产品地图</a> ·
+  <a href="#architecture">架构</a> ·
+  <a href="#themes">界面主题</a> ·
+  <a href="#contribute">参与贡献</a> ·
+  <a href="docs/README.zh-CN.md">文档导航</a>
 </p>
 
 <p align="center">
   <a href="README.md">English</a> | <a href="README.zh-CN.md"><strong>简体中文</strong></a>
 </p>
 
-![Suncrow 总览](screenshots/overview.zh-CN.png)
+![Suncrow 总览](screenshots/v2/overview.zh-CN.png)
 
-Suncrow 是一个独立维护的开源授权安全测试平台。它把 AI 规划/执行运行时、PostgreSQL 资产与
-发现模型、Docker 执行边界、分布式扫描面和统一操作台放在同一个产品里。
+Suncrow 是一个独立维护的开源授权安全测试平台。它把完整的工作闭环放进同一个产品：看清攻击面，
+决定测什么，在明确护栏下运行固定版本工具，保留原始请求与响应证据，复核发现，并用同一套范围、
+审批和审计模型管理访问动作。
 
-> **状态：早期开发。** 当前代码已经实现智能体运行时、证据工作流、统一资产、原生扫描面、FOFA
-> 导入、截图与自动补全，以及安装/更新/重装脚本。控制面高可用和部分长尾集成仍在路线图中。
-> 本文描述代码树中已经存在的能力，不代表所有相关设想都已完成。
+> [!NOTE]
+> Suncrow 正在持续开发。AI 运行时、外网资产工作流、原生扫描面、访问面、代理/远程 Agent
+> 栈和控制台均已在 `main` 落地；内网/云数据源覆盖、active-active 任务运行时和部分长尾集成仍在
+> 演进。设计基线与路线图已在[文档导航](docs/README.zh-CN.md)中单独标注，避免与已交付能力混淆。
+
+## 名字的含义
+
+**Suncrow** 由 Sun 与 Crow 组成，取意“金乌”——中国神话中的太阳之鸟。太阳代表清晰与证据，
+乌鸦代表警觉、适应并依靠群体协作的安全研究者。标识延续了这层含义：四只鸟围绕同一个日核飞行。
+
+<a id="why-suncrow"></a>
 
 ## 为什么选择 Suncrow
 
-- **证据优先，而不是猜测。** 发现不是一行日志，而是绑定抓包、响应、命令输出和具体资产的记录。
-- **单一事实来源。** 任务、资产、观测、发现、扫描结果和复核状态统一进入 PostgreSQL。
-- **有刹车的自主性。** 范围校验、审批门、预算、熔断开关、沙箱隔离和出站策略始终在自主动作之前。
-- **资产带来源。** 每条记录都能说明来自手工、智能体、原生扫描、FOFA、ScopeSentry 还是导入，
-  并能看到它与整个资产面的关系。
-- **一个产品界面。** 控制台、API、认证、扫描控制器和执行运行时共享同一套身份与配置模型。
+1. **证据优先，而不是只给结论。** 每条发现都能持续绑定资产、请求、响应、流量捕获和命令输出，
+   并保留复测历史与中英文详细报告。
+2. **三个资源域，一套归属模型。** 外网、内网、云是彼此独立的观测平面，通过统一资产引用与
+   `owner_scope` 关联，而不是硬塞进一张扁平表。
+3. **真正可运营的扫描面。** 作业、计划、版本化工作流、本地/远程节点、固定版本引擎、内容包、
+   页面监控和字段级差异共享同一套持久化执行模型。
+4. **访问动作同样受护栏约束。** WebShell 与 Sliver C2 动作统一经过范围校验、风险分级、异步审批、
+   append-only 动作账本、产物登记、脱敏和审计，而不是绕开平台直接执行。
+5. **隔离和网络控制写进架构。** 默认强制的 Docker 沙箱、独立任务网段池、范围感知出站代理、
+   mTLS 远程 Agent、TaskFS、资源预留和实时范围更新不是外围插件。
+6. **不靠分叉做扩展。** Anthropic/OpenAI 兼容服务商池、自定义智能体/技能/工具、MCP 客户端与
+   只读 MCP Server、声明式签名采集插件、持久化资产入库钩子共享同一控制面。
+7. **按日常运营来打磨。** Entra ID OIDC SSO、只读 Viewer 角色、按用户审计、审批记录、风险日历、
+   备份和主备控制面协同，与 11 套亮/暗主题、6 种界面语言放在同一个控制台里。
 
-## 产品导览
+<a id="highlights"></a>
 
-控制台围绕操作员真实的工作顺序组织：看清暴露面，决定测什么，安全地执行，复核证据，并让资产
-图保持最新。
+## 核心能力与工程亮点
 
-### 指挥中心
+Suncrow 基于 [`NOTICE`](NOTICE) 与 [`docs/UPSTREAM.md`](docs/UPSTREAM.md) 记录的 ARTEX 基线
+独立演进。它不是换壳或换肤：产品模型、存储、执行链路、集成和控制台都在当前仓库持续迭代。
 
-总览把风险、扫描面健康度、主机资源、资产覆盖和 Token 用量放在一屏。每张卡片都能点进背后的
-记录，不是只能看的展示页。
+以下是在当前 `main` 中已经落地的核心能力与工程实现。
 
-### 可追溯的资产
-
-资产清单统一汇聚侦察、扫描、FOFA 和智能体上报的数据。总览 Tab 展示覆盖度、来源构成和采集
-健康度；资产族视图按根域名、子域名、服务、接口和关联 IP 聚合，并展示来源构成和详情抽屉。
-
-<p align="center">
-  <img src="screenshots/assets-overview.zh-CN.png" alt="资产总览" width="49%">
-  <img src="screenshots/assets-families.zh-CN.png" alt="资产族" width="49%">
-</p>
-
-<p align="center">
-  <img src="screenshots/asset-family-detail.zh-CN.png" alt="资产族详情" width="72%">
-</p>
-
-资产补全默认自动运行，并保留结构化明细而不只是摘要字段：DNS A/AAAA/CNAME/NS/MX/TXT/SOA/
-SRV/CAA 记录与 TTL、X.509 证书、最新 HTTP 响应头/跳转链/安全头/TLS 状态、端口级服务 banner
-与产品/版本/CPE，以及通过 Team Cymru DNS 接口获取的 ASN/组织归属。资产详情抽屉新增“采集详情”
-页签；智能体的 `get_asset_context` 工具会返回同一份结构化上下文、来源和缺口列表。缺失值会显示
-为明确的缺口和重试状态，而不是一个没有含义的 `-`。只有旧摘要字段的历史资产可以在资产总览中
-触发有上限、7 天冷却的结构化回填，避免重复探测同一批目标。
-域名资产还会补齐 RDAP/WHOIS 注册信息（注册商、状态、注册/到期事件和 NS），让 Agent 不只看
-到 DNS 记录，也能拿到域名归属上下文。
-根域名还会通过 Cert Spotter 证书透明度和 HackerTarget 被动 DNS 自动发现历史子域与解析地址；
-结果写入独立的 `ct` / `passive_dns` 来源，不向目标发包，也不把外部索引时间冒充为最近观测时间。
-
-### 可运营的扫描面
-
-扫描作业是一等记录，包含阶段、工作项、观测、候选和产物。工作流是版本化的 Stage/Step 定义，
-不是粘贴进输入框的 shell 脚本。计划按你选择的节奏创建一次性作业，本地/远程节点使用短时、
-单次注册令牌拉取工作。
-
-<p align="center">
-  <img src="screenshots/scan-jobs.zh-CN.png" alt="扫描作业" width="49%">
-  <img src="screenshots/scan-nodes.zh-CN.png" alt="扫描节点" width="49%">
-</p>
-
-扫描节点会持续上报 CPU、内存、磁盘和网卡遥测。远程节点的构建漂移会直接暴露，并支持按固定镜像摘要
-一键升级；离线与资源压力告警复用现有通知渠道，任务租约会按有效容量收敛，资源饱和的节点会主动空闲，
-而不是接下无法完成的任务。
-
-<p align="center">
-  <img src="screenshots/scan-workflows.zh-CN.png" alt="扫描工作流" width="49%">
-  <img src="screenshots/scan-schedules.zh-CN.png" alt="扫描计划" width="49%">
-</p>
-
-扫描面还包括 Web 指纹规则和页面内容监控，让新产品特征和页面变化成为操作员可见的信号，而不是
-静默漂移。
-
-<p align="center">
-  <img src="screenshots/scan-fingerprints.zh-CN.png" alt="Web 指纹" width="49%">
-  <img src="screenshots/scan-page-monitors.zh-CN.png" alt="页面监控" width="49%">
-</p>
-
-### 带证据的发现
-
-发现记录包含严重级别、状态、报告状态、验证状态、复测历史，以及锚定它的资产图。流量证据可以和
-发现并排打开；复核动作更新的是 API 与控制台读取的同一条 PostgreSQL 记录。
-
-![发现](screenshots/findings.zh-CN.png)
-
-### 不丢来源的外部情报
-
-FOFA 的搜索、预览和导入都在控制面执行，API Key 不会进入浏览器或扫描容器。查询可以保存、
-缓存、预览并转成刷新计划。导入会保留来源批次和外部标识，并且在操作员确认前不会自动扩大企业
-授权范围。
-
-<p align="center">
-  <img src="screenshots/fofa-sync.zh-CN.png" alt="FOFA 资产同步" width="49%">
-  <img src="screenshots/fofa-preview.zh-CN.png" alt="FOFA 预览" width="49%">
-</p>
-
-采集插件同样不执行任意代码：清单只声明一个 HTTP JSON 动作、出网白名单、限速和字段映射。
-管理员可以配置签名的 HTTPS 注册源，目录先进入隔离区，经审核后才允许安装；撤销按摘要、版本或
-整个 Slug 立即生效，同一 Slug 只保留一个启用版本，回滚只需重新启用旧版本。注册源支持内置定时
-同步，按可配置周期自动刷新签名索引和撤销列表，并展示下次同步与最近结果。
-
-### 同一个控制台里的运营
-
-任务和企业与它们产生的资产、发现放在一起。通知统一由消息中心管理：推送渠道、聊天机器人、
-投递记录和全局设置。
-
-<p align="center">
-  <img src="screenshots/tasks.zh-CN.png" alt="任务" width="49%">
-  <img src="screenshots/companies.zh-CN.png" alt="企业" width="49%">
-</p>
-
-![消息中心](screenshots/message-center.zh-CN.png)
-
-## 能力一览
-
-| 领域 | 已实现 |
+| 方向 | 当前 `main` 的落地成果 |
 | --- | --- |
-| AI 运行时 | 规划器/Worker、Anthropic 与 OpenAI 兼容服务商、Provider 池、额度感知故障转移、在线模型测试 |
-| 证据链 | 流量抓取/重放、请求响应证据、命令输出、发现复测与复核状态 |
-| 资产 | 统一清单、来源追踪、资产族、DNS/HTTP 补全、favicon、截图、扫描历史 |
-| 扫描面 | 作业、版本化工作流、计划、本地/远程节点、引擎包、374 条自有 + 6,842 条 ScopeSentry 内置 Web 指纹（保留 AGPL 来源）、页面监控、作业间资产差异、资产入库异步钩子 |
-| 外部数据源 | FOFA 配置/账号/查询/刷新计划、预览导入、ScopeSentry 同步、外部扫描结果接入 |
-| 采集插件 | 声明式 HTTP JSON 清单、Ed25519 签名、加密 Header 凭据、签名注册源、定时同步、隔离审核、撤销和版本回滚 |
-| 集成 | 只读 MCP Server（`POST /api/mcp/server`，11 个资产/扫描/漏洞工具）和资产入库钩子（按资产类型/企业过滤、HMAC 签名、SSRF 防护、失败重试） |
-| 运营 | 企业与范围、任务、审批、消息中心、用户、审计日志、备份、重装 |
-| 部署 | Docker Compose、一键安装/更新/重装、单二进制、远程 Kali 部署脚本 |
+| **产品与体验** | Suncrow 品牌、标识与 favicon；11 套亮/暗主题；6 种界面语言；重构后的导航、表格、弹窗、筛选器和资产导出流程。 |
+| **资产情报** | 外网 / 内网 / 云三资源域与统一引用、统一归属；外网六类资产；AD、Entra ID 与内网扫描数据源接入框架；FOFA、Hunter、App Store、ICP、ScopeSentry、流量和 Agent 来源；DNS/HTTP/TLS/RDAP/ASN 结构化补全；favicon 与企业 Logo；资产族、质量复核、健康报告、CSV/JSON/XLSX 导出；CISA KEV / NVD / EPSS 风险日历。 |
+| **扫描面** | 13 个摘要锁定的引擎与 25 条内置工作流；即时作业与计划作业；本地/远程节点心跳、排水、维护、吊销与升级；内容库、签名内容源与发布质量门禁；Web 指纹、页面监控、字段级差异、候选去重和可复现基准。 |
+| **访问面** | WebShell 连接与工作区；独立容器部署的 Sliver server 与 adapter；Provider、Listener、Payload、Session 与任务视图；异步后渗透动作账本、审批桥、产物、密钥脱敏和审计；由任务范围与发起人权限约束的 AI 访问工具。 |
+| **远程执行与代理** | Docker runner、每任务独立 worker 与出站代理；专属任务子网池与回收；内网代理一键入网；mTLS 链路；执行预检、TaskFS、出站预留、实时范围更新、可达性探测和多跳 pivot；面向 Windows Server 2008 R2/2012 R2 的 Go 1.20 兼容隧道 Agent。 |
+| **AI 与集成** | 服务商目录、配置档、凭据池、健康检查、额度感知故障转移与重试策略；自定义智能体、技能和工具；MCP 客户端与包含 11 个资产/扫描/发现工具的只读 MCP Server；入站聊天桥；人工 side-question 工作流；ATT&CK、CWE、WSTG 知识库；带签名注册源和撤销机制的声明式采集插件。 |
+| **治理与运维** | Microsoft Entra ID OIDC SSO、本地应急登录、Viewer 只读角色、按用户会话与审计视图；AES-256-GCM 密钥字段；目标门禁与固定拨号；审批记录；任务归档/恢复；active-passive 控制面 leader lock；一键安装、更新、重装、备份与 GeoIP 流程。 |
+
+<a id="product-map"></a>
+
+## 产品地图
+
+控制台按操作员的工作路径组织，而不是按后端包名堆叠。截图使用合成演示数据，不含真实目标信息。
+
+<p align="center">
+  <img src="screenshots/v2/assets-overview.zh-CN.png" alt="资产总览" width="49%">
+  <img src="screenshots/v2/assets-families.zh-CN.png" alt="资产族" width="49%">
+</p>
+
+![资产族详情](screenshots/v2/asset-family-detail.zh-CN.png)
+
+| 导航分组 | 包含内容 |
+| --- | --- |
+| **功能** | 总览、对话、任务，以及包含证据与报告的发现。 |
+| **资产** | 风险日历、外网/内网/云资产、资产族，以及带授权范围的企业。 |
+| **扫描** | 即时作业、计划作业、扫描节点、配置监控（内容库、页面监控、采集插件、资产钩子）和工作流。 |
+| **访问** | 访问面总览、WebShell 工作区与 C2 服务器/会话控制。 |
+| **代理** | 代理节点（入网、执行/出口角色与可达性）和网络覆盖。 |
+| **运行** | 工作空间、流量捕获、工具执行、LLM 录制与浏览器。 |
+| **系统** | 模型、智能体、MCP、技能、工具、拦截、消息中心、审批记录、用户管理、系统日志与设置。 |
+
+<details>
+<summary><strong>展开查看扫描面截图</strong></summary>
+
+<br>
+
+<p align="center">
+  <img src="screenshots/v2/scan-jobs.zh-CN.png" alt="扫描作业" width="49%">
+  <img src="screenshots/v2/scan-nodes.zh-CN.png" alt="扫描节点" width="49%">
+</p>
+
+<p align="center">
+  <img src="screenshots/v2/scan-workflows.zh-CN.png" alt="扫描工作流" width="49%">
+  <img src="screenshots/v2/scan-schedules.zh-CN.png" alt="扫描计划" width="49%">
+</p>
+
+<p align="center">
+  <img src="screenshots/v2/scan-fingerprints.zh-CN.png" alt="Web 指纹" width="49%">
+  <img src="screenshots/v2/scan-page-monitors.zh-CN.png" alt="页面监控" width="49%">
+</p>
+
+</details>
+
+<details>
+<summary><strong>展开查看发现、运营与资产来源截图</strong></summary>
+
+<br>
+
+![发现](screenshots/v2/findings.zh-CN.png)
+
+<p align="center">
+  <img src="screenshots/v2/tasks.zh-CN.png" alt="任务" width="49%">
+  <img src="screenshots/v2/companies.zh-CN.png" alt="企业" width="49%">
+</p>
+
+<p align="center">
+  <img src="screenshots/v2/fofa-sync.zh-CN.png" alt="FOFA 资产同步" width="49%">
+  <img src="screenshots/v2/fofa-preview.zh-CN.png" alt="FOFA 预览" width="49%">
+</p>
+
+![消息中心](screenshots/v2/message-center.zh-CN.png)
+
+</details>
+
+<a id="architecture"></a>
+
+## 架构
+
+```text
+操作员 · API 客户端 · MCP 客户端 · 聊天桥
+                       │
+                       ▼
+        Next.js 控制台 + Go 控制面
+   （认证、API、SSE、审批、编排、HA leader lock）
+        │                 │                       │
+        ▼                 ▼                       ▼
+  PostgreSQL 16     运行时与代理通道           扫描面
+  资产（三资源域）   runner ──► worker +   本地 / 远程扫描节点
+  任务 / 证据             出站代理          13 个固定版本引擎
+  发现 / 审计              │                观测 / 产物
+                          ▼
+                    mTLS 远程 Agent
+                    tunnel + worker + pivot
+        │
+        └──► 访问面：WebShell + Sliver server/adapter
+```
+
+| 组件 | 职责 |
+| --- | --- |
+| `web/` | Next.js 16 / React 19 操作台；静态导出后在打包构建中嵌入 Go 二进制。 |
+| `cmd/suncrow`、`server/` | Go 控制面：HTTP API、认证与 SSO、SSE、编排、审批、后台单例和 HA leader lock。 |
+| `db/` | PostgreSQL 16 schema、只向前迁移、加密密钥字段、三资源域资产存储、证据与审计持久化。 |
+| `agent/`、`sandbox/`、`cmd/suncrow-runner` | 规划器/Worker 运行时、每任务 Docker worker 与范围感知出站代理，以及专属任务网段地址池。 |
+| `scan/`、`cmd/suncrow-scan-node` | 扫描作业/工作流调度、签名租约、引擎适配器、内容包、节点生命周期与产物。 |
+| `link/`、`egress/`、`agent/linkclient`、`legacy/agent` | 内网代理入网、mTLS 多路复用链路、TaskFS、资源预留、可达性、pivot 链与 legacy 隧道 Agent。 |
+| `postex/`、`server/access*`、`sliver-*` | 访问面服务、WebShell 传输、动作账本、审批分发与 Sliver server/adapter 集成。 |
+| `traffic/`、`evidence/`、`intercept/`、`report/` | 录制/重放/改写代理、证据归档、确定性目标护栏与发现报告。 |
+| `mcphttp/`、`notify/`、`scan/collector`、`scan/assetsource`、`knowledge/` | MCP 客户端/服务端、通知渠道、声明式采集插件、外部资产连接器和 ATT&CK/CWE/WSTG 知识库。 |
+
+默认 Compose 栈把控制台发布在 `8787`、录制代理发布在 `8788`、代理 Agent 注册监听发布在
+`8443`。Runner API 只在 Compose 网络内监听 `8789`，不发布到宿主机。
+
+<a id="quick-start"></a>
 
 ## 快速开始
 
@@ -196,7 +227,7 @@ POSTGRES_PASSWORD=replace-with-a-strong-password
 SUNCROW_RUNNER_TOKEN=replace-with-openssl-rand-hex-32
 ```
 
-然后启动：
+启动：
 
 ```bash
 docker compose up -d --build
@@ -209,35 +240,10 @@ docker compose logs suncrow | grep "Setup token"
 ```
 
 控制台默认绑定 `0.0.0.0` 以支持局域网访问；只在本机使用可设置
-`SUNCROW_BIND_ADDR=127.0.0.1`。
+`SUNCROW_BIND_ADDR=127.0.0.1`。Docker Desktop、rootless Podman、本地构建和排障见
+[`INSTALL.md`](INSTALL.md)。
 
-## 架构
-
-```text
-浏览器
-  │
-  ▼
-Next.js 控制台 ──► Go 控制面 ──► PostgreSQL 16
-                         │
-                         ├──► 智能体运行时 ──► Docker Worker ──► 出站代理
-                         ├──► 扫描控制器 ──► 本地 / 远程扫描节点
-                         └──► 资产补全（DNS、HTTP、截图、FOFA）
-```
-
-| 组件 | 职责 |
-| --- | --- |
-| `cmd/suncrow` | 控制面、API、认证、编排与 Web UI 宿主 |
-| `cmd/suncrow-runner` | Docker 执行代理与出站代理 Agent |
-| Worker 容器 | 在资源和网络限制下执行单个任务的命令 |
-| 出站代理 | 范围感知的出站流量执行与审计抓取 |
-| 扫描节点 | 拉取签名工作、运行加固的引擎适配器并上报观测 |
-| `web/` | Next.js 操作台 |
-| PostgreSQL 16 | 任务、资产、证据和发现的持久化事实来源 |
-
-默认 Compose 栈把控制台发布在 `8787`、录制代理发布在 `8788`、代理注册监听发布在 `8443`。
-宿主机端口可用 `SUNCROW_PUBLISH_PORT`、`SUNCROW_PROXY_PUBLISH_PORT` 和
-`SUNCROW_AGENT_PUBLISH_PORT` 覆盖；容器内端口保持不变。Runner API 只在 Compose 网络内监听
-`8789`，不发布到宿主机。
+<a id="themes"></a>
 
 ## 界面主题
 
@@ -266,47 +272,47 @@ Suncrow 内置 11 套主题，每套都有亮色和暗色 token。可在 **偏�
 
 **Suncrow Gold** — 本文截图所用主题
 
-![Suncrow Gold 亮暗对比](screenshots/themes/suncrow-gold.zh-CN.png)
+![Suncrow Gold 亮暗对比](screenshots/v2/themes/suncrow-gold.zh-CN.png)
 
 **Suncrow Aurora**
 
-![Suncrow Aurora 亮暗对比](screenshots/themes/suncrow-aurora.zh-CN.png)
+![Suncrow Aurora 亮暗对比](screenshots/v2/themes/suncrow-aurora.zh-CN.png)
 
 **Suncrow Dusk**
 
-![Suncrow Dusk 亮暗对比](screenshots/themes/suncrow-dusk.zh-CN.png)
+![Suncrow Dusk 亮暗对比](screenshots/v2/themes/suncrow-dusk.zh-CN.png)
 
 **Suncrow Jade**
 
-![Suncrow Jade 亮暗对比](screenshots/themes/suncrow-jade.zh-CN.png)
+![Suncrow Jade 亮暗对比](screenshots/v2/themes/suncrow-jade.zh-CN.png)
 
 **Suncrow Dawn**
 
-![Suncrow Dawn 亮暗对比](screenshots/themes/suncrow-dawn.zh-CN.png)
+![Suncrow Dawn 亮暗对比](screenshots/v2/themes/suncrow-dawn.zh-CN.png)
 
 **Suncrow Ember**
 
-![Suncrow Ember 亮暗对比](screenshots/themes/suncrow-ember.zh-CN.png)
+![Suncrow Ember 亮暗对比](screenshots/v2/themes/suncrow-ember.zh-CN.png)
 
 **Suncrow Iris**
 
-![Suncrow Iris 亮暗对比](screenshots/themes/suncrow-iris.zh-CN.png)
+![Suncrow Iris 亮暗对比](screenshots/v2/themes/suncrow-iris.zh-CN.png)
 
 **Suncrow Cyan**
 
-![Suncrow Cyan 亮暗对比](screenshots/themes/suncrow-cyan.zh-CN.png)
+![Suncrow Cyan 亮暗对比](screenshots/v2/themes/suncrow-cyan.zh-CN.png)
 
 **Suncrow Citrus**
 
-![Suncrow Citrus 亮暗对比](screenshots/themes/suncrow-citrus.zh-CN.png)
+![Suncrow Citrus 亮暗对比](screenshots/v2/themes/suncrow-citrus.zh-CN.png)
 
 **Suncrow Signal**
 
-![Suncrow Signal 亮暗对比](screenshots/themes/suncrow-signal.zh-CN.png)
+![Suncrow Signal 亮暗对比](screenshots/v2/themes/suncrow-signal.zh-CN.png)
 
 **Suncrow Mono**
 
-![Suncrow Mono 亮暗对比](screenshots/themes/default.zh-CN.png)
+![Suncrow Mono 亮暗对比](screenshots/v2/themes/default.zh-CN.png)
 
 </details>
 
@@ -314,16 +320,13 @@ Suncrow 内置 11 套主题，每套都有亮色和暗色 token。可在 **偏�
 
 ### 环境要求
 
-Docker 部署：
-
 - Docker Engine 24+ 或 Docker Desktop、Compose v2、buildx
 - 首次构建建议 4 GiB 内存加 swap
 - 默认需要宿主机端口 `8787` 和 `8788`
 - 用于 AI 探索的 Anthropic 或 OpenAI 兼容 Key，可在首次登录后添加
+- 本地构建：Go `1.26.12`、Node.js `22`、PostgreSQL 16
 
-本地构建：Go `1.26.11`、Node.js `22`、PostgreSQL 16。
-
-### 脚本流程
+### 脚本
 
 | 脚本 | 用途 | 关键行为 |
 | --- | --- | --- |
@@ -334,7 +337,7 @@ Docker 部署：
 
 ### 配置
 
-所有应用配置使用 `SUNCROW_*` 命名空间。最重要的变量：
+所有应用配置使用 `SUNCROW_*` 命名空间。
 
 | 变量 | 用途 |
 | --- | --- |
@@ -343,14 +346,27 @@ Docker 部署：
 | `POSTGRES_PASSWORD` | Compose 栈使用的 PostgreSQL 密码 |
 | `SUNCROW_SECRET_KEY` | 可选加密密钥；为空时在 `keys/` 下生成 |
 | `SUNCROW_SANDBOX` | 默认 `required`；`off` 是显式降级模式 |
-| `SUNCROW_GEOIP_DB` | 可选 MaxMind 兼容 MMDB；否则自动下载并每周更新 DB-IP Lite |
 | `SUNCROW_ASSET_AUTO_ENRICH` | 后台 DNS/HTTP 补全，默认开启 |
-| `SUNCROW_DOH_RESOLVER` | fake-IP 环境（198.18/15）下用 DoH 回补真实地址，默认 `https://dns.alidns.com/resolve`，`off` 关闭 |
-| `SUNCROW_OTX_API_KEY` | 可选，启用 AlienVault OTX 被动 DNS，作为根域发现的额外来源 |
+| `SUNCROW_TASK_SUBNET_POOL` | 每任务独立网络的专属 IPv4 地址池，默认 `10.200.0.0/16` |
+| `SUNCROW_CONTROL_PLANE_HA` | 启用 PostgreSQL leader lock 的主备控制面协同 |
 | `SUNCROW_NOISE_PROFILE` | 目标请求节奏：`off`、`quiet`、`balanced`、`aggressive` |
-| `SUNCROW_LLM_TRUST_FAKE_IP` | 仅用于 Clash/Mihomo fake-IP DNS；永远不放行 IP 字面量或明文 HTTP |
+| `SUNCROW_GEOIP_DB` | 可选 MaxMind 兼容 MMDB；否则每周自动下载 DB-IP Lite |
 
-完整列表见 [`.env.example`](.env.example)，部署细节见 [`INSTALL.md`](INSTALL.md)。
+完整列表见 [`.env.example`](.env.example)，生产运维见 [`docs/OPS.md`](docs/OPS.md)。
+
+### Windows 与 macOS 的 Docker Desktop
+
+Docker Desktop 的 bind mount 会影响 Agent 隔离自检。叠加命名卷配置：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+```
+
+查看日志、更新和停止时都要带上同一组 `-f` 参数。WSL2 中的 Docker Engine 在代码位于 `/mnt/c`
+下时也有同样限制，应把仓库移到 WSL2 原生文件系统。迁移已有部署前请备份 `./keys` 和 `./data`。
+详见 [`INSTALL.md`](INSTALL.md)。
+
+<a id="backups"></a>
 
 ### 备份与重置
 
@@ -362,42 +378,105 @@ Docker 部署：
 
 丢失 `keys/` 会导致数据库中的加密密钥无法恢复。
 
-## 安全
+## 开发与验证
 
-- 仅对你拥有或获得明确授权的系统使用 Suncrow。
-- 控制台保持私有，不要直接暴露到公网。
-- 把初始化令牌、`SUNCROW_RUNNER_TOKEN`、数据库密码和模型 Key 当作机密。
-- 对不可信目标保持 Docker 沙箱和出站策略开启。
-- 在报告或处置前复核发现与抓取到的证据。
-- 安全问题请按 [`SECURITY.md`](SECURITY.md) 私下报告。
+仓库提供了与 CI 对应的本地验证脚本：
+
+```bash
+./scripts/verify.sh          # Go、Web 和脚本快速检查
+./scripts/verify.sh --full   # 追加竞态测试与 Web 静态构建
+```
+
+手动检查：
+
+```bash
+go build ./...
+go test -p 1 ./...
+
+cd web
+npm ci
+npm run test:i18n
+npx tsc --noEmit
+npm run build:static
+```
+
+依赖数据库的 Go 测试通过 `SUNCROW_PG_DSN` 指定实例，未设置时会跳过。Docker、迁移、安全和发布
+打包还有额外 CI 任务，详见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 和
+[`CONTRIBUTING.zh-CN.md`](CONTRIBUTING.zh-CN.md)。
+
+<a id="contribute"></a>
+
+## 参与贡献
+
+**Suncrow 正在寻找维护者和长期贡献者。** 项目按领域拆分，大多数有价值的工作都可以独立完成，
+不必理解整个代码库才能开始。
+
+### 最需要帮助的方向
+
+- **内网与云资产面：** AD/Entra 采集覆盖、网络作用域、身份与权限关系、快照可靠性。
+- **扫描内容与引擎：** 新增摘要锁定引擎适配器、工作流、指纹包、字典、质量门禁和可复现基准。
+- **访问面：** WebShell/Sliver 工作流、安全动作模板、可审计性，以及有真实需求后的新 Provider。
+- **远程 Agent 与代理：** 跨平台稳定性、Windows 兼容性验证、可达性、出站策略、pivot 链和恢复测试。
+- **AI 运行时与集成：** 服务商兼容性、MCP 工具/客户端、Agent/技能编写、知识包、聊天桥和评测工具。
+- **前端与无障碍：** 主题细节、信息密度、大表格体验、弹窗、键盘导航、移动端适配和 6 种语言翻译。
+- **文档与可复现性：** 可运行示例、部署方案、脱敏截图、迁移说明、排障和测试基础设施。
+
+### 什么样的贡献更容易合入
+
+- 每个 PR 只做一件完整的事，说明问题、行为变化和验证结果。
+- 行为变化要带测试；迁移、并发和安全改动尽量隔离，方便仔细审查。
+- 用户可见文案变化要同步文档和全部受支持语言。
+- 优先小步、可审查的改进；较大的工作先开 issue 或 draft PR 讨论设计。
+- 不要提交凭据、客户数据、私有目标数据或构建产物。
+
+开发环境、验证命令和评审约定见 [`CONTRIBUTING.zh-CN.md`](CONTRIBUTING.zh-CN.md) 或
+[`CONTRIBUTING.md`](CONTRIBUTING.md)。安全问题请按 [`SECURITY.md`](SECURITY.md) 私下报告。
+
+## 文档
+
+从[文档导航](docs/README.zh-CN.md)开始，它把已落地指南与设计基线、路线图分开列出。
+
+- [安装与排障](INSTALL.md)
+- [运维指南](docs/OPS.md)
+- [架构说明](docs/ARCHITECTURE.md)
+- [AI 执行护栏](docs/ai-guardrails.zh-CN.md)
+- [资产资源域设计](docs/asset-resource-planes-design.zh-CN.md)
+- [声明式采集插件](docs/collection-plugins.zh-CN.md)
+- [只读 MCP Server](docs/mcp-server.zh-CN.md)
+- [内网代理与远程 Agent 状态](docs/remote-agent-status.md)
+- [访问面设计 v2](docs/c2-webshell-design-v2.zh-CN.md)
+- [扫描面路线图](docs/scan-plane-roadmap.zh-CN.md)
+- [贡献指南](CONTRIBUTING.zh-CN.md)
+- [安全策略](SECURITY.md)
+- [更新日志](CHANGELOG.md)
+- [项目来源](docs/UPSTREAM.md)
 
 ## 项目结构
 
 ```text
-cmd/                 Go 入口
-agent/               规划器、Worker 与证据工作流
-server/              HTTP API、编排与认证
-sandbox/             Docker 隔离与出站策略
-db/                  PostgreSQL schema 与存储
+cmd/                 控制面、Runner、扫描节点、出站代理和辅助二进制
+agent/               规划器、Worker、工具目录、MCP 与远程 Agent 客户端
+assetplane/          内网/云资产采集器与标准化模型
+postex/              访问面账本、审批、产物、WebShell 与 Sliver 适配
+scan/                扫描契约、引擎、工作流、内容源与入库
+server/              HTTP API、编排、认证/SSO、审批与 SSE
+db/                  PostgreSQL schema、迁移与存储
+traffic/             录制/重放/改写代理与流量归档
+sandbox/             Docker 隔离与范围感知出站控制
 web/                 Next.js 操作台
-docs/                设计、运维与安全文档
+docs/                指南、设计、路线图与参考资料
+screenshots/         演示截图与主题对比
 skills/              内置智能体技能
 ```
 
-## 文档
+## 安全
 
-- [安装与排障](INSTALL.md)
-- [架构说明](docs/ARCHITECTURE.md)
-- [AI 执行护栏](docs/ai-guardrails.zh-CN.md)
-- [只读 MCP Server](docs/mcp-server.zh-CN.md)
-- [资产入库钩子](docs/asset-ingest-hooks.zh-CN.md)
-- [资产资源域设计](docs/asset-resource-planes-design.zh-CN.md)（含交互预览）
-- [扫描面路线图](docs/scan-plane-roadmap.zh-CN.md)
-- [扫描内容质量评测](docs/scan-content-quality.zh-CN.md)
-- [安全策略](SECURITY.md)
-- [贡献指南](CONTRIBUTING.md)
-- [项目来源](docs/UPSTREAM.md)
-- [更新日志](CHANGELOG.md)
+- 仅对你拥有或获得明确授权的系统使用 Suncrow。
+- 控制台保持私有，不要直接暴露到公网。
+- 把初始化令牌、`SUNCROW_RUNNER_TOKEN`、数据库密码、Operator Bundle 和模型 Key 当作机密。
+- 对不可信目标保持 Docker 沙箱和出站策略开启。
+- 在报告或处置前复核发现、抓取到的证据与审批请求。
+- 安全问题请按 [`SECURITY.md`](SECURITY.md) 私下报告。
 
 ## 许可证与归属
 

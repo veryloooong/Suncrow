@@ -52,6 +52,7 @@ import { cn, copyText } from "@/lib/utils";
 
 import { AccountChangesPanel } from "./_components/account-changes-panel";
 import { LoginAuditPanel } from "./_components/login-audit-panel";
+import { summarizeUsers } from "./_state/user-management-view";
 
 const TABS = ["users", "changes", "audit"] as const;
 type UsersTab = (typeof TABS)[number];
@@ -102,6 +103,7 @@ export default function UsersPage() {
   const [detailEmail, setDetailEmail] = React.useState("");
   const [detailRole, setDetailRole] = React.useState<UserRole>("operator");
   const [sessions, setSessions] = React.useState<UserSession[]>([]);
+  const [revokingAllSessions, setRevokingAllSessions] = React.useState(false);
   const [identities, setIdentities] = React.useState<UserIdentity[]>([]);
   const [microsoftProviderID, setMicrosoftProviderID] = React.useState("");
   const [identitySubject, setIdentitySubject] = React.useState("");
@@ -109,9 +111,7 @@ export default function UsersPage() {
   const [audit, setAudit] = React.useState<UserAuditEvent[]>([]);
 
   const hasFilters = query.trim() !== "" || role !== "all" || status !== "all";
-  const adminCount = users.filter((u) => u.role === "admin").length;
-  const disabledCount = users.filter((u) => u.disabled_at).length;
-  const activeSessions = users.reduce((sum, u) => sum + u.active_sessions, 0);
+  const summary = summarizeUsers(users);
   const breakGlass = users.find((u) => u.is_break_glass) ?? breakGlassUser;
   const editingSelf = Boolean(selected && String(selected.id) === currentUser.id);
 
@@ -270,6 +270,22 @@ export default function UsersPage() {
     }
   }
 
+  async function revokeAllSessions() {
+    if (!selected || sessions.length === 0) return;
+    if (!window.confirm(t("Revoke all active sessions for this user?"))) return;
+    setRevokingAllSessions(true);
+    try {
+      await api.adminRevokeUserSessions(selected.id);
+      setSessions([]);
+      toast.success(t("All sessions revoked"));
+      void load();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setRevokingAllSessions(false);
+    }
+  }
+
   async function linkIdentity(e: React.FormEvent) {
     e.preventDefault();
     if (!selected || !microsoftProviderID || !identitySubject.trim()) return;
@@ -345,28 +361,28 @@ export default function UsersPage() {
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 <StatCard
                   label={t("Users")}
-                  value={users.length}
+                  value={summary.total}
                   hint={t("In this view")}
                   icon={<Users className="size-4" />}
                   tone="primary"
                 />
                 <StatCard
                   label={t("Administrators")}
-                  value={adminCount}
+                  value={summary.administrators}
                   hint={t("Full access")}
                   icon={<ShieldCheck className="size-4" />}
                   tone="amber"
                 />
                 <StatCard
                   label={t("Disabled users")}
-                  value={disabledCount}
+                  value={summary.disabled}
                   hint={t("In this view")}
                   icon={<UserRoundX className="size-4" />}
-                  tone={disabledCount > 0 ? "red" : "muted"}
+                  tone={summary.disabled > 0 ? "red" : "muted"}
                 />
                 <StatCard
                   label={t("Active sessions")}
-                  value={activeSessions}
+                  value={summary.activeSessions}
                   hint={t("Signed in now")}
                   icon={<KeyRound className="size-4" />}
                   tone="emerald"
@@ -934,9 +950,20 @@ export default function UsersPage() {
               </div>
 
               <div className="rounded-xl border p-4">
-                <h3 className="mb-2 flex items-center gap-2 font-medium text-sm">
-                  <ShieldCheck className="size-4" /> {t("Active sessions")}
-                </h3>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-2 font-medium text-sm">
+                    <ShieldCheck className="size-4" /> {t("Active sessions")}
+                  </h3>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={sessions.length === 0 || revokingAllSessions}
+                    onClick={() => void revokeAllSessions()}
+                  >
+                    <Trash2 className="size-4" />
+                    {revokingAllSessions ? t("Revoking…") : t("Revoke all")}
+                  </Button>
+                </div>
                 {sessions.length === 0 && <p className="text-muted-foreground text-sm">{t("No active sessions")}</p>}
                 {sessions.map((session) => (
                   <div key={session.id} className="flex items-center justify-between gap-2 border-b py-2 last:border-0">

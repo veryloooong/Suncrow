@@ -346,7 +346,9 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 // approval returns ErrTargetGateDisabled after committing the denial. If the
 // pin cannot be written the row stays pending.
 func (d *DB) ResolveTargetRequest(id int64, allowed bool, approver, remoteAddr string) (pin *TargetPin, ok bool, err error) {
-	return d.ResolveTargetRequestWith(id, allowed, approver, remoteAddr, nil)
+	return d.ResolveTargetRequestWithActor(id, allowed, ApprovalActor{
+		Username: approver, Source: remoteAddr,
+	}, nil)
 }
 
 // TargetAddresses are the addresses resolved for a target request that was
@@ -362,6 +364,14 @@ type TargetAddresses struct {
 // approves it): on approval, resolved gives the addresses to pin when the
 // request displays none. A request that displays addresses ignores resolved.
 func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
+	return d.ResolveTargetRequestWithActor(id, allowed, ApprovalActor{
+		Username: approver, Source: remoteAddr,
+	}, resolved)
+}
+
+// ResolveTargetRequestWithActor is ResolveTargetRequestWith with the numeric
+// Suncrow user id recorded on the pin and the approval row.
+func (d *DB) ResolveTargetRequestWithActor(id int64, allowed bool, actor ApprovalActor, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, false, err
@@ -433,7 +443,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 				return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, taskID.String, err)
 			}
 		}
-		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
+		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], actor); err != nil {
 			return nil, false, err
 		}
 		status, action = "allowed", "allow"
@@ -449,18 +459,19 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		"effective_action": action, "decision_reason": reason, "execution_status": execution,
 		"targets": audit.Targets,
 	}
-	if approver != "" {
-		fields["approver"] = approver
+	if actor.Username != "" {
+		fields["approver"] = actor.Username
 	}
-	if remoteAddr != "" {
-		fields["approver_addr"] = remoteAddr
+	if actor.Source != "" {
+		fields["approver_addr"] = actor.Source
 	}
 	patch, err := json.Marshal(fields)
 	if err != nil {
 		return nil, false, err
 	}
 	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by='human',
-	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch); err != nil {
+	decided_by_user_id=COALESCE(NULLIF($4::bigint, 0), decided_by_user_id),
+	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch, actor.UserID); err != nil {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -475,7 +486,7 @@ var ErrTargetPinEmpty = errors.New("the target request lists no resolved address
 
 // writeTargetPin inserts the pin an approved request creates and fills the
 // request's target with what was pinned. The only writer of target_pins rows.
-func writeTargetPin(tx *sql.Tx, scope TargetScopeRef, interceptID int64, t *InterceptTarget, approver, remoteAddr string) (*TargetPin, error) {
+func writeTargetPin(tx *sql.Tx, scope TargetScopeRef, interceptID int64, t *InterceptTarget, actor ApprovalActor) (*TargetPin, error) {
 	if err := scope.check(); err != nil {
 		return nil, err
 	}
@@ -525,10 +536,10 @@ WHERE `+targetPinScope+` AND host=$3 AND port=$4 AND status='active' FOR UPDATE`
 		resolvedAt = time.Now().UTC()
 	}
 	pin, err := scanTargetPin(tx.QueryRow(`
-INSERT INTO target_pins(task_id, conversation_id, host, port, version, pinned_ips, resolver, resolved_at, intercept_id, decided_by, decided_from, name_only_effective)
-VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10, $11, $12)
+INSERT INTO target_pins(task_id, conversation_id, host, port, version, pinned_ips, resolver, resolved_at, intercept_id, decided_by, decided_from, name_only_effective, decided_by_user_id)
+VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10, $11, $12, NULLIF($13::bigint, 0))
 RETURNING `+targetPinCols,
-		taskID, convID, t.Host, t.Port, version, pinned, t.Resolver, resolvedAt, interceptID, approver, remoteAddr, t.NameOnlyEffective))
+		taskID, convID, t.Host, t.Port, version, pinned, t.Resolver, resolvedAt, interceptID, actor.Username, actor.Source, t.NameOnlyEffective, actor.UserID))
 	if err != nil {
 		return nil, err
 	}

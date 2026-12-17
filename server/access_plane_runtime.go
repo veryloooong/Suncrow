@@ -56,6 +56,7 @@ func (s *Server) accessPlane() (*postex.Service, *postex.Dispatcher, error) {
 		}
 		s.accessSvc = postex.NewService(s.m.pg, s.m.interceptor)
 		s.accessSvc.Artifacts = postex.NewArtifactStore(s.m.pg, filepath.Join(s.dataDir, "postex-artifacts"))
+		s.accessSvc.Payloads = postex.NewC2PayloadStore(s.m.pg, filepath.Join(s.dataDir, "c2-payloads"))
 		s.accessSvc.C2 = postex.NewSocketC2Adapter(os.Getenv("SUNCROW_C2_ADAPTER_SOCKET"))
 		s.accessDisp = postex.NewDispatcher(s.accessSvc)
 		ctx := s.ctx
@@ -77,7 +78,9 @@ func writeAccessServiceError(w http.ResponseWriter, err error) {
 		errors.Is(err, db.ErrPostexActionNotFound),
 		errors.Is(err, db.ErrPostexArtifactNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, postex.ErrAccessDisabled), errors.Is(err, postex.ErrC2Disabled):
+	case errors.Is(err, postex.ErrAccessDisabled), errors.Is(err, postex.ErrC2Disabled),
+		errors.Is(err, postex.ErrC2ProviderNotReady), errors.Is(err, db.ErrC2PayloadConflict),
+		errors.Is(err, db.ErrC2ProviderDisabled):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, postex.ErrIdempotencyRequired):
 		writeErr(w, http.StatusBadRequest, err.Error())

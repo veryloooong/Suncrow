@@ -96,6 +96,15 @@ type InterceptDetail struct {
 	Audit *InterceptAudit `json:"audit"`
 }
 
+// ApprovalActor identifies the human behind an approval decision. UserID is
+// zero for legacy tokens and system decisions; Source is the client address
+// for web decisions or chat:<kind>:<chat_id> for chat bridge decisions.
+type ApprovalActor struct {
+	UserID   int64
+	Username string
+	Source   string
+}
+
 func (d *DB) GetInterceptDetail(id int64) (*InterceptDetail, error) {
 	var out InterceptDetail
 	var raw []byte
@@ -131,6 +140,14 @@ func (d *DB) ResolveIntercept(id int64, status, action, reason, decidedBy string
 // request) are recorded in the row's audit when non-empty. A row without an
 // audit keeps none.
 func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
+	return d.ResolveInterceptByActor(id, status, action, reason, decidedBy, ApprovalActor{
+		Username: approver, Source: remoteAddr,
+	})
+}
+
+// ResolveInterceptByActor is ResolveInterceptBy with the numeric Suncrow user
+// id recorded alongside the audit text.
+func (d *DB) ResolveInterceptByActor(id int64, status, action, reason, decidedBy string, actor ApprovalActor) (bool, error) {
 	switch decidedBy {
 	case "human", "rule", "model", "system":
 	default:
@@ -143,21 +160,22 @@ func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, app
 	fields := map[string]any{
 		"effective_action": action, "decision_reason": reason, "execution_status": execution,
 	}
-	if approver != "" {
-		fields["approver"] = approver
+	if actor.Username != "" {
+		fields["approver"] = actor.Username
 	}
-	if remoteAddr != "" {
-		fields["approver_addr"] = remoteAddr
+	if actor.Source != "" {
+		fields["approver_addr"] = actor.Source
 	}
 	patch, err := json.Marshal(fields)
 	if err != nil {
 		return false, err
 	}
 	r, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
+		decided_by_user_id=CASE WHEN $6::bigint > 0 THEN $6::bigint ELSE decided_by_user_id END,
 		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
         CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
         THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END
-        WHERE id=$1 AND status='pending'`, id, status, patch, action, decidedBy)
+        WHERE id=$1 AND status='pending'`, id, status, patch, action, decidedBy, actor.UserID)
 	if err != nil {
 		return false, err
 	}

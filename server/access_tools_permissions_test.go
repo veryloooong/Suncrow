@@ -29,6 +29,22 @@ func (stubC2Adapter) SyncListeners(context.Context, postex.C2Target) ([]db.C2Lis
 	return nil, nil
 }
 
+func (stubC2Adapter) StartListener(context.Context, postex.C2Target, postex.C2ListenerSpec) (db.C2ListenerSnapshot, error) {
+	return db.C2ListenerSnapshot{}, nil
+}
+
+func (stubC2Adapter) StopListener(context.Context, postex.C2Target, string) error {
+	return nil
+}
+
+func (stubC2Adapter) GeneratePayload(context.Context, postex.C2Target, postex.C2PayloadSpec) (postex.C2GeneratedPayload, error) {
+	return postex.C2GeneratedPayload{}, nil
+}
+
+func (stubC2Adapter) DeletePayloadBuild(context.Context, postex.C2Target, string) error {
+	return nil
+}
+
 func (stubC2Adapter) Run(context.Context, postex.C2Target, string, string, string, postex.TaskSpec) (postex.C2RunOutcome, error) {
 	return postex.C2RunOutcome{Done: true, Stdout: []byte("ok")}, nil
 }
@@ -113,11 +129,14 @@ RETURNING id`, companyID, host).Scan(&assetID); err != nil {
 	f := &accessToolFixture{h: h, user: user, taskID: task.ID, companyID: companyID, assetID: assetID, host: host}
 	t.Cleanup(func() {
 		d := h.s.m.pg
+		_, _ = d.Exec(`DELETE FROM postex_artifacts WHERE company_id=$1`, companyID)
 		_, _ = d.Exec(`DELETE FROM finding_postex_actions WHERE action_id IN (SELECT id FROM postex_actions WHERE company_id=$1)`, companyID)
 		_, _ = d.Exec(`DELETE FROM postex_actions WHERE company_id=$1`, companyID)
 		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE tool_name LIKE 'access_%' AND task_id=$1`, fmt.Sprint(task.ID))
 		_, _ = d.Exec(`DELETE FROM postex_sessions WHERE company_id=$1`, companyID)
 		_, _ = d.Exec(`DELETE FROM webshell_connections WHERE company_id=$1`, companyID)
+		_, _ = d.Exec(`DELETE FROM c2_payloads WHERE company_id=$1`, companyID)
+		_, _ = d.Exec(`DELETE FROM c2_listeners WHERE company_id=$1`, companyID)
 		_, _ = d.Exec(`DELETE FROM c2_providers WHERE company_id=$1`, companyID)
 		_, _ = d.Exec(`DELETE FROM audit_events WHERE company_id=$1`, companyID)
 		_, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
@@ -133,14 +152,14 @@ RETURNING id`, companyID, host).Scan(&assetID); err != nil {
 	return f
 }
 
-func (f *accessToolFixture) createC2Session(t *testing.T) int64 {
+func (f *accessToolFixture) createC2Provider(t *testing.T) *db.C2Provider {
 	t.Helper()
 	suffix := time.Now().UnixNano()
 	provider, err := f.h.s.m.pg.CreateC2Provider(context.Background(), db.C2ProviderInput{
 		Name:       fmt.Sprintf("access-tool-sliver-%d", suffix),
 		CompanyID:  f.companyID,
 		Endpoint:   "grpc+tls://127.0.0.1:31337",
-		Credential: json.RawMessage(`{"cert":"cert","key":"key","ca":"ca","token":"token"}`),
+		Credential: json.RawMessage(`{"cert":"cert-secret-9f","key":"key-secret-9f","ca":"ca-secret-9f","token":"token-secret-9f"}`),
 	}, "tester")
 	if err != nil {
 		t.Fatal(err)
@@ -148,16 +167,28 @@ func (f *accessToolFixture) createC2Session(t *testing.T) int64 {
 	if _, err := f.h.s.m.pg.Exec(`UPDATE c2_providers SET status='healthy' WHERE id=$1`, provider.ID); err != nil {
 		t.Fatal(err)
 	}
+	provider.Status = "healthy"
+	return provider
+}
+
+func (f *accessToolFixture) createC2SessionForProvider(t *testing.T, providerID int64) int64 {
+	t.Helper()
+	suffix := time.Now().UnixNano()
 	var sessionID int64
 	if err := f.h.s.m.pg.QueryRow(`
 INSERT INTO postex_sessions
     (kind, session_kind, company_id, asset_id, attribution_status, attribution_method,
      c2_provider_id, external_id, status, hostname, target_host, target_host_source)
 VALUES ('c2','beacon',$1,$2,'confirmed','identity_match',$3,$4,'active','target',$5,'hostname')
-RETURNING id`, f.companyID, f.assetID, provider.ID, fmt.Sprintf("ext-%d", suffix), f.host).Scan(&sessionID); err != nil {
+RETURNING id`, f.companyID, f.assetID, providerID, fmt.Sprintf("ext-%d", suffix), f.host).Scan(&sessionID); err != nil {
 		t.Fatal(err)
 	}
 	return sessionID
+}
+
+func (f *accessToolFixture) createC2Session(t *testing.T) int64 {
+	t.Helper()
+	return f.createC2SessionForProvider(t, f.createC2Provider(t).ID)
 }
 
 func (f *accessToolFixture) createWebShellSession(t *testing.T) int64 {

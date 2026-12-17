@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,37 @@ import (
 	"github.com/LCUstiEcho/suncrow/chatbridge"
 	"github.com/LCUstiEcho/suncrow/db"
 )
+
+func newBridgeApprover(t *testing.T, pg *db.DB, role string, disabled bool) *db.User {
+	t.Helper()
+	user, err := pg.CreateUser(db.NewUser{
+		Username:    fmt.Sprintf("bridge-%s-%d", role, time.Now().UnixNano()),
+		DisplayName: "Bridge Approver",
+		Role:        role,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled {
+		if ok, err := pg.DisableUser(user.ID); err != nil || !ok {
+			t.Fatalf("disable bridge approver: ok=%v err=%v", ok, err)
+		}
+		user, err = pg.GetUserByID(user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM users WHERE id=$1`, user.ID) })
+	return user
+}
+
+func linkBridgeApprover(t *testing.T, pg *db.DB, kind, chatUserID string, user *db.User) {
+	t.Helper()
+	if _, err := pg.SetChatBridgeUserLink(context.Background(), kind, chatUserID, user.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.DeleteChatBridgeUserLink(context.Background(), kind, chatUserID) })
+}
 
 func TestChatBridgeApprovals(t *testing.T) {
 	s, task, fake := bridgeCommandServer(t)
@@ -33,7 +65,8 @@ func TestChatBridgeApprovals(t *testing.T) {
 	}
 	newPending := func() int64 {
 		t.Helper()
-		id, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"cat /etc/shadow","password":"Demo-Secret-4242"}`), "rule says ask")
+		id, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"cat /etc/shadow","password":"Demo-Secret-4242"}`), "rule says ask",
+			&db.InterceptAudit{InitialAction: "ask", ExecutionStatus: "not_started", Correlation: "exact"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,6 +105,27 @@ func TestChatBridgeApprovals(t *testing.T) {
 		t.Fatalf("pushed twice: %+v", fake.buttons)
 	}
 
+	// An unlinked chat user cannot spend the button.
+	pressUnbound := func(data, chat, messageID string) {
+		t.Helper()
+		fake.updates = []chatbridge.Update{{ID: time.Now().UnixNano(), ChatID: chat, ChatType: chatbridge.ChatTypePrivate, UserID: "7", UserName: "op", CallbackID: "cb", CallbackData: data, MessageID: messageID}}
+		s.chatBridges.step(ctx, fakeBridgeKind)
+	}
+	pressUnbound(allowData, "100", msg.messageID)
+	if last := fake.toasts[len(fake.toasts)-1]; !strings.Contains(last, "link your chat account") {
+		t.Fatalf("unlinked press toast = %q", last)
+	}
+	if p, _ := pg.GetInterceptPending(first); p == nil || p.Status != "pending" {
+		t.Fatalf("unlinked press decided the request: %+v", p)
+	}
+	var firstOpen bool
+	if err := pg.QueryRow(`SELECT closed_at IS NULL FROM chat_bridge_approvals WHERE pending_id=$1`, first).Scan(&firstOpen); err != nil || !firstOpen {
+		t.Fatalf("button after unlinked press: open=%v err=%v", firstOpen, err)
+	}
+
+	approverUser := newBridgeApprover(t, pg, db.UserRoleOperator, false)
+	linkBridgeApprover(t, pg, fakeBridgeKind, "7", approverUser)
+
 	// Allow, pressed through the poller like a real update.
 	press := func(data, chat, messageID string) {
 		t.Helper()
@@ -87,6 +141,19 @@ func TestChatBridgeApprovals(t *testing.T) {
 	}
 	if edit := fake.edits[msg.messageID]; !strings.HasPrefix(edit, msg.text) || !strings.Contains(edit, "Allowed by @op") {
 		t.Fatalf("edit = %q", edit)
+	}
+	var decidedByUserID int64
+	var auditRaw []byte
+	if err := pg.QueryRow(`SELECT COALESCE(decided_by_user_id,0), audit::text FROM intercept_pending WHERE id=$1`, first).Scan(&decidedByUserID, &auditRaw); err != nil {
+		t.Fatal(err)
+	}
+	var audit map[string]any
+	if err := json.Unmarshal(auditRaw, &audit); err != nil {
+		t.Fatalf("chat approval audit JSON: %v (%s)", err, auditRaw)
+	}
+	if decidedByUserID != approverUser.ID || audit["approver"] != approverUser.Username ||
+		audit["approver_addr"] != "chat:"+fakeBridgeKind+":100" {
+		t.Fatalf("chat approval attribution: user_id=%d audit=%v", decidedByUserID, audit)
 	}
 	// The nonce works once: Block on the same message does nothing.
 	press(blockData, "100", msg.messageID)
@@ -217,6 +284,7 @@ func TestChatBridgeApprovalRechecksAccess(t *testing.T) {
 	}, false); err != nil {
 		t.Fatal(err)
 	}
+	linkBridgeApprover(t, pg, fakeBridgeKind, "7", newBridgeApprover(t, pg, db.UserRoleOperator, false))
 	reply = s.bridgeApprovalPress(ctx, chatbridge.Request{
 		Kind: fakeBridgeKind, ChatID: "-100", ChatType: "supergroup", UserID: "7",
 		Args: allowData, MessageID: msg.messageID,
@@ -226,5 +294,56 @@ func TestChatBridgeApprovalRechecksAccess(t *testing.T) {
 	}
 	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "allowed" {
 		t.Fatalf("current member did not decide: %+v", p)
+	}
+}
+
+func TestChatBridgeApprovalRejectsDisabledAndViewerLinks(t *testing.T) {
+	s, task, fake := bridgeCommandServer(t)
+	ctx := context.Background()
+	pg := s.m.PG()
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+		Kind: fakeBridgeKind, Enabled: true, Config: json.RawMessage(`{"bot_token":"x"}`),
+		AllowedChats: []string{"100"}, AllowedUsers: []string{"8"},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "100", chatbridge.ChatTypePrivate, tid); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"id"}`), "rule says ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
+	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
+	if len(fake.buttons) != 1 {
+		t.Fatalf("pushes = %+v, want one", fake.buttons)
+	}
+	msg := fake.buttons[0]
+	allowData := msg.rows[0][0].Data
+	req := chatbridge.Request{Kind: fakeBridgeKind, ChatID: "100", ChatType: chatbridge.ChatTypePrivate, UserID: "8", Args: allowData, MessageID: msg.messageID}
+
+	viewer := newBridgeApprover(t, pg, db.UserRoleViewer, false)
+	linkBridgeApprover(t, pg, fakeBridgeKind, "8", viewer)
+	reply := s.bridgeApprovalPress(ctx, req)
+	if !strings.Contains(reply.Toast, "cannot approve") {
+		t.Fatalf("viewer press = %+v", reply)
+	}
+
+	disabled := newBridgeApprover(t, pg, db.UserRoleOperator, true)
+	if _, err := pg.SetChatBridgeUserLink(ctx, fakeBridgeKind, "8", disabled.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	reply = s.bridgeApprovalPress(ctx, req)
+	if !strings.Contains(reply.Toast, "disabled") {
+		t.Fatalf("disabled press = %+v", reply)
+	}
+	if p, _ := pg.GetInterceptPending(pending); p == nil || p.Status != "pending" {
+		t.Fatalf("refused presses decided the request: %+v", p)
+	}
+	var open bool
+	if err := pg.QueryRow(`SELECT closed_at IS NULL FROM chat_bridge_approvals WHERE pending_id=$1`, pending).Scan(&open); err != nil || !open {
+		t.Fatalf("button after refused presses: open=%v err=%v", open, err)
 	}
 }

@@ -280,12 +280,18 @@ export function AssetDslSearch({
   loading,
   error,
   count,
+  placeholder,
+  dsl = true,
+  showStatus = true,
 }: {
   query: string;
   onChange: (v: string) => void;
   loading: boolean;
   error: string;
   count?: number;
+  placeholder?: string;
+  dsl?: boolean;
+  showStatus?: boolean;
 }) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [suggestions, setSuggestions] = React.useState<DslSuggestion[]>([]);
@@ -293,11 +299,15 @@ export function AssetDslSearch({
   const [open, setOpen] = React.useState(false);
 
   const refresh = React.useCallback((val: string, pos: number) => {
+    if (!dsl) {
+      setOpen(false);
+      return;
+    }
     const suggs = getDslSuggestions(val, pos);
     setSuggestions(suggs);
     setSelIdx(0);
     setOpen(suggs.length > 0);
-  }, []);
+  }, [dsl]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
@@ -369,7 +379,7 @@ export function AssetDslSearch({
           </span>
           <Input
             ref={inputRef}
-            placeholder={t("Search domain, IP, URL or a DSL query")}
+            placeholder={placeholder ?? t("Search domain, IP, URL or a DSL query")}
             value={query}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
@@ -395,11 +405,11 @@ export function AssetDslSearch({
             >
               <XIcon className="size-3.5" />
             </button>
-          ) : (
+          ) : dsl ? (
             <span className="hidden shrink-0 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wide text-muted-foreground sm:inline-flex">
               DSL
             </span>
-          )}
+          ) : null}
         </div>
         {open && suggestions.length > 0 && (
           <div className="scrollbar-soft absolute top-[calc(100%+0.5rem)] left-0 z-50 max-h-72 w-full overflow-y-auto rounded-xl border border-border/80 bg-popover/95 p-1 shadow-xl backdrop-blur">
@@ -427,7 +437,7 @@ export function AssetDslSearch({
           </div>
         )}
       </div>
-      {query.trim() && !open && (
+      {showStatus && query.trim() && !open && (
         <div className="min-h-4">
           <p className="flex items-center gap-1.5 pl-1 text-[11px] text-muted-foreground">
             {loading ? (

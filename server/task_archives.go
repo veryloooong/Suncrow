@@ -17,6 +17,7 @@ import (
 	"github.com/LCUstiEcho/suncrow/agent"
 	"github.com/LCUstiEcho/suncrow/archivestore"
 	pgdb "github.com/LCUstiEcho/suncrow/db"
+	"github.com/LCUstiEcho/suncrow/sandbox"
 	"github.com/LCUstiEcho/suncrow/traffic"
 )
 
@@ -179,6 +180,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	if task == nil {
 		return pgdb.ErrTaskArchiveNotFound
 	}
+	sandboxReleaseErr := s.releaseTaskSandboxForArchive(taskID)
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "stage_files", 10)
 	fileStage, err := stageTaskArchiveFiles(s.m.dir, job.ID, taskID, task.ExplorationID)
 	if err != nil {
@@ -290,11 +292,32 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		log.Printf("[task-archive] task %s: %s", taskID, warning)
 		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
 	}
+	if sandboxReleaseErr != nil {
+		warning := "archive completed, but releasing the task's sandbox resources failed: " + sandboxReleaseErr.Error()
+		_ = s.m.pg.AppendTaskArchiveWarning(job.ID, warning)
+	}
 	s.engine.StopTask(taskID)
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, taskID)
 	s.taskAgentMu.Unlock()
 	s.m.forgetTask(taskID, job.TaskID)
+	return nil
+}
+
+// releaseTaskSandboxForArchive removes the task's worker, egress proxy and
+// per-task network before CompleteTaskArchive deletes the execution route that
+// routingSandboxClient needs to reach a remote worker. Failure is returned as
+// a warning to record after the archive commits; the workspace is preserved.
+func (s *Server) releaseTaskSandboxForArchive(taskID string) error {
+	if s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
+		return nil
+	}
+	dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := s.sandboxClient.Delete(dctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		log.Printf("[task-archive] task %s: releasing sandbox resources: %v", taskID, err)
+		return err
+	}
 	return nil
 }
 

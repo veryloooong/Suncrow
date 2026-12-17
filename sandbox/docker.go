@@ -34,6 +34,13 @@ type DockerConfig struct {
 	HostAuditRoot     string // host path used in Docker bind mounts for AuditRoot
 	TaskNetPrefix     string // default suncrow-task-
 	EgressNet         string // default egress-net
+	// TaskSubnetPool is the dedicated IPv4 pool for per-task networks
+	// (default 10.200.0.0/16). Set to "off" to fall back to Docker's
+	// automatic address allocation.
+	TaskSubnetPool string
+	// TaskSubnetBits is the prefix length of each task subnet inside
+	// TaskSubnetPool (default 29).
+	TaskSubnetBits int
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
 	// not resolve names, so it keeps no DNS configuration. Empty keeps
 	// Docker's default (the embedded resolver at 127.0.0.11). On Docker
@@ -71,14 +78,40 @@ func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // DockerBackend implements Backend using Docker Engine's Unix socket REST API.
 type DockerBackend struct {
-	cfg   DockerConfig
-	http  *http.Client
-	mu    sync.Mutex
-	tasks map[string]*taskContainers
+	cfg       DockerConfig
+	http      *http.Client
+	mu        sync.Mutex
+	networkMu sync.Mutex
+	tasks     map[string]*taskContainers
+	pool      *taskSubnetPool
+	poolErr   error
+
+	poolStatusMu        sync.Mutex
+	poolStatusRefreshMu sync.Mutex
+	poolStatus          TaskNetworkPoolStatus
+	poolStatusAt        time.Time
+	poolStatusOK        bool
+	poolStatusGen       uint64
 }
 
-// NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
-func NewDockerBackend(cfg DockerConfig) *DockerBackend {
+type dockerNetworkIPAMConfig struct {
+	Subnet  string `json:"Subnet"`
+	Gateway string `json:"Gateway"`
+}
+
+type dockerNetworkSummary struct {
+	ID         string            `json:"Id"`
+	Name       string            `json:"Name"`
+	Driver     string            `json:"Driver"`
+	Internal   bool              `json:"Internal"`
+	Labels     map[string]string `json:"Labels"`
+	Containers map[string]any    `json:"Containers"`
+	IPAM       struct {
+		Config []dockerNetworkIPAMConfig `json:"Config"`
+	} `json:"IPAM"`
+}
+
+func newDockerBackendBase(cfg DockerConfig) *DockerBackend {
 	if cfg.SocketPath == "" {
 		cfg.SocketPath = "/var/run/docker.sock"
 	}
@@ -119,6 +152,33 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
 	}
+}
+
+// NewDockerBackendChecked constructs a DockerBackend and validates its task
+// subnet pool configuration. Runners should use this constructor so an invalid
+// pool fails startup instead of surfacing on the first task.
+func NewDockerBackendChecked(cfg DockerConfig) (*DockerBackend, error) {
+	b := newDockerBackendBase(cfg)
+	pool, err := newTaskSubnetPool(cfg.TaskSubnetPool, cfg.TaskSubnetBits)
+	if err != nil {
+		return nil, err
+	}
+	b.pool = pool
+	return b, nil
+}
+
+// NewDockerBackend creates a DockerBackend talking to cfg.SocketPath. Config
+// validation errors are retained and returned when a task network is needed;
+// use NewDockerBackendChecked to fail fast.
+func NewDockerBackend(cfg DockerConfig) *DockerBackend {
+	b := newDockerBackendBase(cfg)
+	pool, err := newTaskSubnetPool(cfg.TaskSubnetPool, cfg.TaskSubnetBits)
+	if err != nil {
+		b.poolErr = err
+	} else {
+		b.pool = pool
+	}
+	return b
 }
 
 func (b *DockerBackend) dockerDo(ctx context.Context, method, path string, body any) (*http.Response, error) {
@@ -316,31 +376,101 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 }
 
 func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
-	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
+	if taskID != "" {
+		// Serialize task-network inspection/creation with orphan sweeping.
+		// Otherwise a sweep could remove a containerless network immediately
+		// after ensureNetwork observed and reused it.
+		b.networkMu.Lock()
+		defer b.networkMu.Unlock()
+		if b.poolErr != nil {
+			return b.poolErr
+		}
+	}
+	existing, found, err := b.inspectNetwork(ctx, name)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusOK {
-		var existing struct {
-			Internal bool              `json:"Internal"`
-			Labels   map[string]string `json:"Labels"`
-		}
-		derr := json.NewDecoder(resp.Body).Decode(&existing)
-		resp.Body.Close()
-		if derr != nil {
-			return fmt.Errorf("inspect existing network %s: %w", name, derr)
-		}
-		if internal && !existing.Internal {
-			return fmt.Errorf("existing network %s is not internal=true (refusing to attach worker)", name)
-		}
-		if taskID != "" {
-			if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
-				return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
-			}
-		}
+	if found {
+		return validateExistingNetwork(existing, name, internal, taskID)
+	}
+	if taskID != "" && b.pool != nil {
+		return b.createTaskNetworkFromPool(ctx, name, internal, taskID)
+	}
+	status, detail, err := b.postNetworkCreate(ctx, name, internal, taskID, nil, nil)
+	if err != nil {
+		return err
+	}
+	if status >= 200 && status < 300 {
 		return nil
 	}
-	resp.Body.Close()
+	if status == http.StatusConflict {
+		// Another caller may have created the same network between our
+		// inspect and create calls. Re-inspect and validate it instead of
+		// treating every 409 as success.
+		existing, found, inspectErr := b.inspectNetwork(ctx, name)
+		if inspectErr != nil {
+			return inspectErr
+		}
+		if found {
+			return validateExistingNetwork(existing, name, internal, taskID)
+		}
+	}
+	return fmt.Errorf("create network %s: HTTP %d: %s", name, status, detail)
+}
+
+func (b *DockerBackend) inspectNetwork(ctx context.Context, name string) (*dockerNetworkSummary, bool, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, false, fmt.Errorf("inspect network %s: HTTP %d: %s", name, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var existing dockerNetworkSummary
+	if err := json.NewDecoder(resp.Body).Decode(&existing); err != nil {
+		return nil, false, fmt.Errorf("decode network %s: %w", name, err)
+	}
+	return &existing, true, nil
+}
+
+func validateExistingNetwork(existing *dockerNetworkSummary, name string, internal bool, taskID string) error {
+	if internal && !existing.Internal {
+		return fmt.Errorf("existing network %s is not internal=true (refusing to attach worker)", name)
+	}
+	if taskID != "" {
+		if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
+			return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
+		}
+	}
+	return nil
+}
+
+func (b *DockerBackend) listNetworks(ctx context.Context) ([]dockerNetworkSummary, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var networks []dockerNetworkSummary
+	if err := json.NewDecoder(resp.Body).Decode(&networks); err != nil {
+		return nil, fmt.Errorf("list networks: %w", err)
+	}
+	return networks, nil
+}
+
+func (b *DockerBackend) postNetworkCreate(
+	ctx context.Context, name string, internal bool, taskID string,
+	subnet *netip.Prefix, gateway *netip.Addr,
+) (int, string, error) {
 	labels := map[string]string{LabelManagedBy: ManagedByRunner}
 	if taskID != "" {
 		labels[LabelTask] = taskID
@@ -352,16 +482,70 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		"Internal":       internal,
 		"Labels":         labels,
 	}
+	if subnet != nil && gateway != nil {
+		payload["IPAM"] = map[string]any{
+			"Driver": "default",
+			"Config": []map[string]string{{
+				"Subnet":  subnet.String(),
+				"Gateway": gateway.String(),
+			}},
+		}
+	}
 	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	defer cresp.Body.Close()
-	if cresp.StatusCode >= 300 && cresp.StatusCode != http.StatusConflict {
-		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4096))
-		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
+	if cresp.StatusCode >= 200 && cresp.StatusCode < 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(cresp.Body, 4096))
+		return cresp.StatusCode, "", nil
 	}
-	return nil
+	var raw []byte
+	if cresp.Body != nil {
+		raw, _ = io.ReadAll(io.LimitReader(cresp.Body, 4096))
+		return cresp.StatusCode, strings.TrimSpace(string(raw)), nil
+	}
+	return cresp.StatusCode, "", nil
+}
+
+func (b *DockerBackend) createTaskNetworkFromPool(ctx context.Context, name string, internal bool, taskID string) error {
+	const maxAttempts = 8
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		networks, err := b.listNetworks(ctx)
+		if err != nil {
+			return err
+		}
+		occupied := b.pool.occupied(existingNetworkPrefixes(networks))
+		subnet, gateway, ok := b.pool.nextFree(occupied)
+		if !ok {
+			return fmt.Errorf(
+				"%w: pool %s with /%d subnets has no free address space",
+				ErrTaskNetworkPoolExhausted, b.pool.prefix, b.pool.subnetBits,
+			)
+		}
+		status, detail, err := b.postNetworkCreate(ctx, name, internal, taskID, &subnet, &gateway)
+		if err != nil {
+			return err
+		}
+		if status >= 200 && status < 300 {
+			b.invalidateTaskNetworkPoolStatus()
+			return nil
+		}
+		if status == http.StatusConflict || strings.Contains(strings.ToLower(detail), "overlap") {
+			existing, found, inspectErr := b.inspectNetwork(ctx, name)
+			if inspectErr != nil {
+				return inspectErr
+			}
+			if found {
+				return validateExistingNetwork(existing, name, internal, taskID)
+			}
+			// A concurrent creator took the subnet. Re-read Docker's network
+			// list on the next attempt and allocate a different slot.
+			continue
+		}
+		return fmt.Errorf("create network %s: HTTP %d: %s", name, status, detail)
+	}
+	return fmt.Errorf("create network %s: address pool changed concurrently after %d attempts", name, maxAttempts)
 }
 
 func (b *DockerBackend) networkSubnet(ctx context.Context, name string) (string, error) {
@@ -397,25 +581,9 @@ func (b *DockerBackend) networkSubnet(ctx context.Context, name string) (string,
 // the Docker host), and the NAT64 forms of the denied IPv4 ranges. Every task's
 // proxy accepts any client that reaches it, so no scope may open these.
 func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (string, error) {
-	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	nets, err := b.listNetworks(ctx)
 	if err != nil {
 		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	var nets []struct {
-		Name, Driver string
-		IPAM         struct {
-			Config []struct {
-				Subnet, Gateway string
-			}
-		}
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&nets); err != nil {
-		return "", fmt.Errorf("list networks: %w", err)
 	}
 	never := mustParsePrefixes(neverCIDRs)
 	add := func(p netip.Prefix) {
@@ -424,6 +592,12 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string) (str
 		}) {
 			never = append(never, p)
 		}
+	}
+	if b.pool != nil {
+		// One pool prefix covers every task subnet and gateway. Without it,
+		// every task adds its own /29 and gateway, growing each proxy's
+		// environment linearly with the number of tasks.
+		add(b.pool.prefix)
 	}
 	egress := false
 	for _, n := range nets {
@@ -579,22 +753,30 @@ func (b *DockerBackend) connectNetwork(ctx context.Context, netName, containerID
 // absent and therefore counts as success; every transport or non-2xx failure is
 // returned so cleanup cannot report success while the network survives.
 func (b *DockerBackend) removeNetwork(ctx context.Context, name string) error {
-	if name == "" {
-		return nil
+	_, err := b.removeNetworkRef(ctx, name)
+	return err
+}
+
+// removeNetworkRef deletes one network and reports whether this call removed
+// it. A 404 proves the network is already absent and counts as success.
+func (b *DockerBackend) removeNetworkRef(ctx context.Context, ref string) (bool, error) {
+	if ref == "" {
+		return false, nil
 	}
-	resp, err := b.dockerDo(ctx, http.MethodDelete, "/networks/"+url.PathEscape(name), nil)
+	resp, err := b.dockerDo(ctx, http.MethodDelete, "/networks/"+url.PathEscape(ref), nil)
 	if err != nil {
-		return fmt.Errorf("remove network %s: %w", name, err)
+		return false, fmt.Errorf("remove network %s: %w", ref, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil
+		return false, nil
 	}
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("remove network %s: HTTP %d: %s", name, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return false, fmt.Errorf("remove network %s: HTTP %d: %s", ref, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	return nil
+	b.invalidateTaskNetworkPoolStatus()
+	return true, nil
 }
 
 // removeContainer force-deletes one container. As with removeNetwork, 404 means

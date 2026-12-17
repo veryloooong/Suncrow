@@ -530,10 +530,18 @@ CREATE TABLE IF NOT EXISTS task_categories (
     id         BIGSERIAL PRIMARY KEY,
     name       TEXT NOT NULL,
     nkey       TEXT NOT NULL UNIQUE,
+    system_key TEXT,
+    is_system  BOOLEAN NOT NULL DEFAULT false,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS system_key TEXT;
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE task_categories ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_task_categories_name ON task_categories(name, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_categories_system_key ON task_categories(system_key)
+    WHERE system_key IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_task_categories_upd ON task_categories;
 CREATE TRIGGER trg_task_categories_upd BEFORE UPDATE ON task_categories
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -542,6 +550,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     id             BIGSERIAL PRIMARY KEY,
     name           TEXT NOT NULL DEFAULT '',
     category_id    BIGINT REFERENCES task_categories(id) ON DELETE SET NULL,
+    category_source TEXT NOT NULL DEFAULT 'uncategorized',
+    category_confidence DOUBLE PRECISION,
+    category_reason TEXT NOT NULL DEFAULT '',
+    category_classifier_version TEXT NOT NULL DEFAULT '',
+    category_classified_at TIMESTAMPTZ,
     description    TEXT NOT NULL,
     goal           TEXT NOT NULL,
     exploration_id BIGINT NOT NULL UNIQUE
@@ -601,6 +614,11 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ;
 -- Optional task name; backfills old databases. Empty string=unnamed; the frontend falls back to the description.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_id BIGINT REFERENCES task_categories(id) ON DELETE SET NULL;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_source TEXT NOT NULL DEFAULT 'uncategorized';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_confidence DOUBLE PRECISION;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_classifier_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS category_classified_at TIMESTAMPTZ;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS active_llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_chain_revision BIGINT NOT NULL DEFAULT 0;
@@ -1254,6 +1272,7 @@ CREATE TABLE IF NOT EXISTS findings (
     -- unique only on the canonical row. Duplicates point at it with duplicate_of.
     fingerprint TEXT NOT NULL DEFAULT '',
     dedup_key   TEXT NOT NULL DEFAULT '',
+    dedup_bypass BOOLEAN NOT NULL DEFAULT FALSE,
     duplicate_of BIGINT REFERENCES findings(id) ON DELETE SET NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -1263,6 +1282,7 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS report TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_zh TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS fingerprint TEXT NOT NULL DEFAULT '';
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS dedup_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS dedup_bypass BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS duplicate_of BIGINT REFERENCES findings(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_time ON findings(created_at DESC);

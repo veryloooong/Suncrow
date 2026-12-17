@@ -8,7 +8,7 @@ main-agent conversation and remote approvals
 Outbound notifications (pushing findings to a chat) live in the same **Message center**
 (`/system/notify`), on the **Push channels** tab; they keep working without the bot.
 
-![Message center](../screenshots/message-center.png)
+![Message center](../screenshots/v2/message-center.png)
 
 ---
 

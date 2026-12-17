@@ -203,7 +203,7 @@ export default function ScanJobsPage() {
   };
 
   return (
-    <div>
+    <div className="flex h-full min-h-0 flex-col">
       <PageHeader
         className="mb-5"
         title={t("Scan jobs")}
@@ -410,8 +410,11 @@ export default function ScanJobsPage() {
           </CardContent>
         </Card>
       ) : (
-        <Card className="overflow-hidden py-0">
-          <Table className="min-w-[1120px]" containerClassName="max-h-[65vh] overflow-y-auto overscroll-contain">
+        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+          <Table
+            className="min-w-[1120px]"
+            containerClassName="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          >
             <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-9 pl-4">

@@ -126,3 +126,36 @@ test("editChanged accepts values and functional updates", () => {
   assert.equal(collapsed.expandedRow.edit, null);
   assert.equal(findingsPageReducer(collapsed, { type: "editChanged", edit: (e) => e }), collapsed);
 });
+
+test("report translation lifecycle is scoped to the cached report", () => {
+  const loaded = reduce([
+    { type: "reportLoadStarted", key: "finding:1" },
+    { type: "reportLoaded", key: "finding:1", text: "English report", textZh: "", stale: false },
+  ]);
+  assert.deepEqual(loaded.reports["finding:1"], {
+    status: "done",
+    text: "English report",
+    textZh: "",
+    zhStatus: "idle",
+    stale: false,
+  });
+
+  const generating = findingsPageReducer(loaded, { type: "reportZhStarted", key: "finding:1" });
+  assert.equal(generating.reports["finding:1"].zhStatus, "loading");
+  const failed = findingsPageReducer(generating, {
+    type: "reportZhFailed",
+    key: "finding:1",
+    error: "provider unavailable",
+  });
+  assert.equal(failed.reports["finding:1"].zhStatus, "error");
+  assert.equal(failed.reports["finding:1"].zhError, "provider unavailable");
+
+  const translated = findingsPageReducer(failed, {
+    type: "reportZhLoaded",
+    key: "finding:1",
+    textZh: "中文报告",
+  });
+  assert.equal(translated.reports["finding:1"].textZh, "中文报告");
+  assert.equal(translated.reports["finding:1"].zhStatus, undefined);
+  assert.equal(translated.reports["finding:1"].zhError, "");
+});

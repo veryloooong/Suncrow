@@ -37,6 +37,7 @@ import type {
   TaskAssetMutation,
   TaskAssetScopeMutation,
   TaskCategory,
+  TaskCategorySource,
   TaskLLMResolution,
   TaskScopeRow,
   TaskTemplate,
@@ -47,6 +48,7 @@ import type {
   UserSession,
 } from "../types";
 import * as D from "./data";
+import { classifyMockTaskCategory, MOCK_TASK_CATEGORY_CLASSIFIER_VERSION } from "./task-category";
 
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
@@ -1207,6 +1209,107 @@ function mockTaskCategorySnapshot(): TaskCategory[] {
   }));
 }
 
+function normalizedMockTaskCategoryName(value: unknown): string {
+  const name = normalizedTemplateName(value);
+  if (!name) throw new Error("category name cannot be empty");
+  if (name.length > 80) throw new Error("category name must be at most 80 characters");
+  const lower = name.toLowerCase();
+  if (lower === "未分类" || lower === "uncategorized") throw new Error("category name is reserved");
+  return name;
+}
+
+function mockParseCategoryIDField(input: Record<string, unknown>): number | null {
+  if (!Object.hasOwn(input, "category_id")) throw new Error("category_id is required");
+  const raw = input.category_id;
+  if (raw === null) return null;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0) throw new Error("invalid task category id");
+  return raw;
+}
+
+function mockSetTaskCategoryFields(task: Task, category: TaskCategory | undefined) {
+  const now = new Date().toISOString();
+  if (category) {
+    task.category_id = category.id;
+    task.category_name = category.name;
+    task.category_source = "manual";
+  } else {
+    task.category_id = undefined;
+    task.category_name = undefined;
+    task.category_source = "uncategorized";
+  }
+  task.category_confidence = undefined;
+  task.category_reason = "";
+  task.category_classifier_version = "";
+  task.category_classified_at = now;
+}
+
+interface MockTaskCategoryAssignment {
+  category?: TaskCategory;
+  source: TaskCategorySource;
+  confidence?: number;
+  reason: string;
+  classifierVersion: string;
+  classifiedAt: string;
+}
+
+function mockResolveTaskCategoryAssignment(
+  modeInput: unknown,
+  categoryIDInput: unknown,
+  name: string,
+  description: string,
+  goal: string,
+): MockTaskCategoryAssignment {
+  const rawMode = typeof modeInput === "string" ? modeInput.trim().toLowerCase() : "";
+  const mode = rawMode || (typeof categoryIDInput === "number" ? "manual" : "auto");
+  const now = new Date().toISOString();
+  if (mode === "manual") {
+    if (typeof categoryIDInput !== "number" || !Number.isInteger(categoryIDInput) || categoryIDInput <= 0) {
+      throw new Error("category_id is required in manual category mode");
+    }
+    const category = mockTaskCategories.find((item) => item.id === categoryIDInput);
+    if (!category) throw new Error("task category not found");
+    return { category, source: "manual", reason: "", classifierVersion: "", classifiedAt: now };
+  }
+  if (mode === "auto") {
+    if (categoryIDInput !== null && categoryIDInput !== undefined) {
+      throw new Error("category_id must be omitted in auto category mode");
+    }
+    const classification = classifyMockTaskCategory(name, description, goal);
+    if (!classification) {
+      return {
+        source: "uncategorized",
+        reason: "未命中可靠分类规则",
+        classifierVersion: MOCK_TASK_CATEGORY_CLASSIFIER_VERSION,
+        classifiedAt: now,
+      };
+    }
+    const category = mockTaskCategories.find((item) => item.system_key === classification.key);
+    if (!category) {
+      return {
+        source: "uncategorized",
+        reason: "系统任务分类不可用",
+        classifierVersion: MOCK_TASK_CATEGORY_CLASSIFIER_VERSION,
+        classifiedAt: now,
+      };
+    }
+    return {
+      category,
+      source: "auto",
+      confidence: classification.confidence,
+      reason: classification.reason,
+      classifierVersion: MOCK_TASK_CATEGORY_CLASSIFIER_VERSION,
+      classifiedAt: now,
+    };
+  }
+  if (mode === "none") {
+    if (categoryIDInput !== null && categoryIDInput !== undefined) {
+      throw new Error("category_id must be omitted in none category mode");
+    }
+    return { source: "uncategorized", reason: "", classifierVersion: "", classifiedAt: now };
+  }
+  throw new Error("category_mode must be auto, manual, or none");
+}
+
 function mockScopeRows(
   companyID: number,
   input: unknown,
@@ -1858,24 +1961,37 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     while (mockTasks.some((item) => item.id === `t-new-${suffix}`)) suffix++;
     const id = `t-new-${suffix}`;
     const now = new Date();
+    const name = String(b.name ?? "");
+    const description = String(b.description ?? "New task");
+    const goal = String(b.goal ?? "");
     const profileIDs = [...((b.llm_profile_ids as number[] | undefined) ?? [])];
     const sourceTaskIDs = [...((b.source_task_ids as string[] | undefined) ?? [])];
     const companyIDs = [...new Set((b.company_ids as number[] | undefined) ?? [])];
     if (companyIDs.some((companyID) => !mockCompanies.some((company) => company.id === companyID))) {
       throw new Error("linked company not found or invalid");
     }
-    const categoryID = typeof b.category_id === "number" ? b.category_id : undefined;
-    const category = categoryID === undefined ? undefined : mockTaskCategories.find((item) => item.id === categoryID);
-    if (categoryID !== undefined && !category) throw new Error("task category not found");
+    const categoryAssignment = mockResolveTaskCategoryAssignment(
+      b.category_mode,
+      b.category_id,
+      name,
+      description,
+      goal,
+    );
+    const category = categoryAssignment.category;
     const requestedTargetGate = typeof b.target_gate === "boolean" ? b.target_gate : undefined;
     const hasScope = companyIDs.length > 0 || (Array.isArray(b.intercept_rules) && b.intercept_rules.length > 0);
     const created: Task & { target_gate_opt_out?: boolean } = {
       id,
-      name: String(b.name ?? ""),
+      name,
       category_id: category?.id,
       category_name: category?.name,
-      description: String(b.description ?? "New task"),
-      goal: String(b.goal ?? ""),
+      category_source: categoryAssignment.source,
+      category_confidence: categoryAssignment.confidence,
+      category_reason: categoryAssignment.reason,
+      category_classifier_version: categoryAssignment.classifierVersion,
+      category_classified_at: categoryAssignment.classifiedAt,
+      description,
+      goal,
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
@@ -1918,8 +2034,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/task-categories" && m === "GET") return { categories: mockTaskCategorySnapshot() };
   if (path === "/task-categories" && m === "POST") {
-    const name = normalizedTemplateName(b.name);
-    if (!name) throw new Error("category name cannot be empty");
+    const name = normalizedMockTaskCategoryName(b.name);
     if (mockTaskCategories.some((category) => category.name.toLowerCase() === name.toLowerCase())) {
       throw new Error("category name already exists");
     }
@@ -1927,6 +2042,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const category: TaskCategory = {
       id: mockTaskCategories.reduce((maximum, item) => Math.max(maximum, item.id), 0) + 1,
       name,
+      is_system: false,
+      sort_order: 0,
       task_count: 0,
       created_at: now,
       updated_at: now,
@@ -1937,8 +2054,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "task-categories" && seg.length === 2 && m === "PATCH") {
     const category = mockTaskCategories.find((item) => item.id === Number(seg[1]));
     if (!category) throw new Error("task category not found");
-    const name = normalizedTemplateName(b.name);
-    if (!name) throw new Error("category name cannot be empty");
+    const name = normalizedMockTaskCategoryName(b.name);
     if (mockTaskCategories.some((item) => item.id !== category.id && item.name.toLowerCase() === name.toLowerCase())) {
       throw new Error("category name already exists");
     }
@@ -1953,11 +2069,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const categoryID = Number(seg[1]);
     const index = mockTaskCategories.findIndex((item) => item.id === categoryID);
     if (index < 0) throw new Error("task category not found");
+    if (mockTaskCategories[index].is_system) throw new Error("system task category cannot be deleted");
     mockTaskCategories.splice(index, 1);
     for (const task of mockTasks) {
       if (task.category_id !== categoryID) continue;
-      task.category_id = undefined;
-      task.category_name = undefined;
+      mockSetTaskCategoryFields(task, undefined);
     }
     return { deleted: categoryID };
   }
@@ -1965,14 +2081,16 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const requested = Array.isArray(b.task_ids) ? b.task_ids.map(String) : [];
     const taskIDs = [...new Set(requested)];
     if (taskIDs.length === 0 || taskIDs.length > 100) throw new Error("task_ids must contain 1-100 items");
-    const categoryID = typeof b.category_id === "number" ? b.category_id : undefined;
-    const category = categoryID === undefined ? undefined : mockTaskCategories.find((item) => item.id === categoryID);
-    if (categoryID !== undefined && !category) throw new Error("task category not found");
+    const categoryID = mockParseCategoryIDField(b);
+    if (categoryID !== null && (!Number.isInteger(categoryID) || categoryID <= 0)) {
+      throw new Error("invalid task category id");
+    }
+    const category = categoryID === null ? undefined : mockTaskCategories.find((item) => item.id === categoryID);
+    if (categoryID !== null && !category) throw new Error("task category not found");
     const items = taskIDs.map((id) => {
       const task = mockTasks.find((item) => item.id === id);
       if (!task) return { id, ok: false, error: "task not found" };
-      task.category_id = category?.id;
-      task.category_name = category?.name;
+      mockSetTaskCategoryFields(task, category);
       return { id, ok: true };
     });
     return {
@@ -1983,11 +2101,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "tasks" && seg[2] === "category" && seg.length === 3 && m === "PATCH") {
     const task = mockTasks.find((item) => item.id === seg[1]);
     if (!task) throw new Error("task not found");
-    const categoryID = typeof b.category_id === "number" ? b.category_id : undefined;
-    const category = categoryID === undefined ? undefined : mockTaskCategories.find((item) => item.id === categoryID);
-    if (categoryID !== undefined && !category) throw new Error("task category not found");
-    task.category_id = category?.id;
-    task.category_name = category?.name;
+    const categoryID = mockParseCategoryIDField(b);
+    const category = categoryID === null ? undefined : mockTaskCategories.find((item) => item.id === categoryID);
+    if (categoryID !== null && !category) throw new Error("task category not found");
+    mockSetTaskCategoryFields(task, category);
     return task;
   }
   if (path === "/task-templates" && m === "GET") return { templates: mockTaskTemplates };

@@ -377,10 +377,12 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 
 type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
+	DuplicateOf                                          int64 // optional advisory target; the stored relation is validated and canonicalized
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given
 	AssetIDs                                             []int64
 	AssetRefIDs                                          []int64
+	ForceRegister                                        bool // explicit operator/model override of automatic fingerprint linking
 }
 
 type RecordedFinding struct {
@@ -467,11 +469,26 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		evidence: in.Evidence, worker: in.Worker, assetIDsJSON: string(raw),
 		counterevidence: in.Counterevidence, confidenceRationale: in.ConfidenceRationale,
 		assetRefIDs: assetRefIDs, assetRefSource: "agent",
+		duplicateOf: in.DuplicateOf, forceRegister: in.ForceRegister,
 	})
 	if err != nil {
 		return nil, err
 	}
 	out.DuplicateOf = duplicateOf
+	if duplicateOf > 0 {
+		var canonicalNodeID sql.NullInt64
+		if err := tx.QueryRow(`SELECT node_id FROM findings WHERE id=$1`, duplicateOf).Scan(&canonicalNodeID); err != nil {
+			return nil, err
+		}
+		payloadPatch := map[string]any{"duplicate_of": duplicateOf}
+		if canonicalNodeID.Valid {
+			payloadPatch["duplicate_of_node_id"] = canonicalNodeID.Int64
+		}
+		patchJSON, _ := json.Marshal(payloadPatch)
+		if _, err := tx.Exec(`UPDATE exploration_nodes SET payload=payload || $1::jsonb WHERE id=$2`, string(patchJSON), out.NodeID); err != nil {
+			return nil, err
+		}
+	}
 	// Register a push event in the **same transaction**: committing guarantees
 	// "finding persisted" and "push task exists" are atomic — there is no window
 	// where the commit succeeded but the event was never enqueued and the
@@ -527,7 +544,9 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 	if len(args) == 0 {
 		return nil
 	}
-	rows, err := s.db.Query(`SELECT f.id,f.node_id,(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id) FROM findings f WHERE f.node_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	rows, err := s.db.Query(`SELECT f.id,f.node_id,(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id),
+       f.duplicate_of, (SELECT node_id FROM findings canonical WHERE canonical.id=f.duplicate_of)
+FROM findings f WHERE f.node_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return err
 	}
@@ -535,11 +554,25 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 	for rows.Next() {
 		var findingID, nodeID int64
 		var count int
-		if err := rows.Scan(&findingID, &nodeID, &count); err != nil {
+		var duplicateOf, duplicateNodeID sql.NullInt64
+		if err := rows.Scan(&findingID, &nodeID, &count, &duplicateOf, &duplicateNodeID); err != nil {
 			return err
 		}
 		n := byID[nodeID]
 		n.FindingID, n.FindingNodeID, n.TrafficCount = findingID, nodeID, count
+		var payload map[string]any
+		if json.Unmarshal(n.Payload, &payload) != nil || payload == nil {
+			payload = map[string]any{}
+		}
+		delete(payload, "duplicate_of")
+		delete(payload, "duplicate_of_node_id")
+		if duplicateOf.Valid {
+			payload["duplicate_of"] = duplicateOf.Int64
+			if duplicateNodeID.Valid {
+				payload["duplicate_of_node_id"] = duplicateNodeID.Int64
+			}
+		}
+		n.Payload, _ = json.Marshal(payload)
 	}
 	return rows.Err()
 }

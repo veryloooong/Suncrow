@@ -2,6 +2,7 @@ package db
 
 import (
 	"testing"
+	"time"
 )
 
 func TestAuthAuditFiltersSummaryAndCursor(t *testing.T) {
@@ -75,5 +76,50 @@ func TestAuthAuditFiltersSummaryAndCursor(t *testing.T) {
 				t.Fatalf("cursor returned event %d twice", a.ID)
 			}
 		}
+	}
+}
+
+func TestPruneUserAuditOnlyRemovesOldUserAndAuthRows(t *testing.T) {
+	_, d := openScratch(t, "auth_audit_prune")
+	record := func(action, target string) {
+		t.Helper()
+		if err := d.RecordUserAudit(nil, "system", action, target, nil, map[string]any{"result": "test"}, "127.0.0.1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("auth.login", "old-auth")
+	record("user.update", "old-user")
+	record("auth.login", "new-auth")
+	record("proxy.rotate", "old-other")
+	if _, err := d.Exec(`UPDATE audit_events SET occurred_at=now() - interval '45 days' WHERE target IN ('old-auth','old-user','old-other')`); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := d.PruneUserAudit(time.Now().Add(-30 * 24 * time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 2 {
+		t.Fatalf("PruneUserAudit removed %d rows, want 2", removed)
+	}
+	var remaining []string
+	rows, err := d.Query(`SELECT target FROM audit_events ORDER BY target`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var target string
+		if err := rows.Scan(&target); err != nil {
+			t.Fatal(err)
+		}
+		remaining = append(remaining, target)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"new-auth", "old-other"}
+	if len(remaining) != len(want) || remaining[0] != want[0] || remaining[1] != want[1] {
+		t.Fatalf("remaining audit targets = %v, want %v", remaining, want)
 	}
 }

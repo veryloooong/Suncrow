@@ -358,12 +358,23 @@ sudo ./suncrow-runner enroll \
   `GET /api/proxy/agent/{channel}/{os}/{arch}?token=...` 下载匹配当前架构的
   二进制到临时文件，校验 SHA-256 后安装到固定路径并清理临时文件，然后从固定
   路径执行 `enroll --run=false`，再用 `install-service` 注册并启动服务。
-- **分步命令**（`download_command_linux` / `download_command_windows` 与
-  `setup_command_linux` / `setup_command_windows`）：第 1 步下载、校验并安装
-  二进制到固定路径；第 2 步从固定路径入网并注册/启动服务。两步可以分别复制、
-  分开执行。
+- **分步命令**（UI“分步命令”使用 `direct_download_command_linux` /
+  `direct_download_command_windows`、`direct_run_command_linux` /
+  `direct_run_command_windows` 与 `direct_binary_linux` /
+  `direct_binary_windows`）：第 1 步只把匹配架构的二进制下载到当前目录，不要求
+  固定安装路径；第 2 步用相对 `--data-dir`（`./suncrow-agent` /
+  `.\suncrow-agent`）执行前台 `enroll`（默认 `--run=true`），不注册系统服务，
+  关闭终端即停止；回连后在节点页批准即可。Linux 无需 root；Windows 受数据目录
+  ACL 约束仍需管理员 PowerShell。两步可分别复制、分开执行；token 过期后重新
+  生成命令即可复用已下载的二进制。未内置二进制的通道会提示把发布文件放到当前
+  目录并保持文件名。
+- **固定路径分步安装**（兼容字段 `download_command_linux` /
+  `download_command_windows` 与 `setup_command_linux` /
+  `setup_command_windows`）：保留原有“下载/校验并安装到固定路径 → enroll
+  `--run=false` → install-service → 启动服务”的两步持久化流程，供旧 API 调用方
+  使用。
 
-固定安装路径为：
+一键脚本和固定路径分步安装使用的固定路径为：
 
 - Linux：`/usr/local/bin/suncrow-runner`（legacy 为
   `/usr/local/bin/suncrow-runner-legacy`）；
@@ -4028,7 +4039,7 @@ token、私钥、请求正文中的凭据必须脱敏。审计事件独立追加
 | `POST /api/proxy/reachability/probe` | `{company_id,node_id?,target,port,scheme?}` | `{request_id,reachable,latency_ms,resolved_ip,error?}` | 单目标 TCP 建连探活；必须已有 active 授权与 approved scope |
 | `GET /api/proxy/nodes/{id}` | — | ProxyNode DTO + `audit_tail` | 详情 |
 | `PATCH /api/proxy/nodes/{id}` | `{name?,labels?,capacity?,quota?}` | ProxyNode DTO | admin 或该公司 operator；运行中改容量只影响新任务 |
-| `POST /api/proxy/nodes/{id}/enrollment-token` | `{}` | `{token,expires_at,ca_fingerprint,panel_url,execution_mode,build_channel,command_linux,command_windows,one_click_linux,one_click_windows,download_command_linux,setup_command_linux,download_command_windows,setup_command_windows,binary_path_linux,binary_path_windows,auto_download_linux,auto_download_windows}` | admin 或该公司 operator；token 只显示一次 |
+| `POST /api/proxy/nodes/{id}/enrollment-token` | `{}` | `{token,expires_at,ca_fingerprint,panel_url,execution_mode,build_channel,command_linux,command_windows,one_click_linux,one_click_windows,install_command_linux,install_command_windows,download_command_linux,setup_command_linux,download_command_windows,setup_command_windows,binary_path_linux,binary_path_windows,direct_download_command_linux,direct_run_command_linux,direct_download_command_windows,direct_run_command_windows,direct_binary_linux,direct_binary_windows,auto_download_linux,auto_download_windows}` | admin 或该公司 operator；token 只显示一次 |
 | `POST /api/proxy/nodes/{id}/approve` | `{expected_cert_serial?,note?}` | ProxyNode DTO | admin；pending；approved/online 幂等 |
 | `POST /api/proxy/nodes/{id}/reject` | `{reason}` | ProxyNode DTO | admin；终态，作废 token/证书 |
 | `POST /api/proxy/nodes/{id}/drain` | `{reason}` | ProxyNode DTO | admin/该公司 operator；立即停止接新任务 |
@@ -4172,16 +4183,38 @@ scope。匹配到多条时取 `last_verified_at` 最新的一条作为该行证�
   `one_click_linux` / `one_click_windows`；
 - `one_click_linux` / `one_click_windows` 是一键脚本，包含下载、校验、安装到
   固定路径、入网、注册服务和启动；
-- `download_command_linux` / `download_command_windows` 是分步第 1 步，只负责
-  下载/准备并安装到固定路径；
-- `setup_command_linux` / `setup_command_windows` 是分步第 2 步，从固定路径
-  入网并注册/启动服务；
+- `direct_download_command_linux` / `direct_download_command_windows` 是 UI
+  “分步命令”的第 1 步，只把可执行文件下载到当前目录，不安装到固定路径；
+  Linux 自动识别 amd64/arm64，Windows 为 amd64；未内置对应二进制时为空字符串；
+- `direct_run_command_linux` / `direct_run_command_windows` 是“分步命令”的
+  第 2 步，用相对 `--data-dir` 前台执行 `enroll`（默认 `--run=true`），不注册
+  systemd / Windows 服务，关闭终端即停止；Linux 无需 root，Windows 因数据目录
+  ACL 仍需管理员 PowerShell；
+- `direct_binary_linux` / `direct_binary_windows` 是第 1 步应落盘的文件名
+  （`./suncrow-runner` / `./suncrow-runner-legacy` 与
+  `.\suncrow-runner.exe` / `.\suncrow-runner-legacy.exe`）；
+- `download_command_linux` / `download_command_windows` 与
+  `setup_command_linux` / `setup_command_windows` 是兼容保留的固定路径持久化
+  分步安装：第 1 步下载/准备并安装到固定路径，第 2 步从固定路径入网并注册/
+  启动服务。UI 已改用 `direct_*`，旧调用方无需改动；
 - `binary_path_linux` / `binary_path_windows` 是固定安装路径；
 - `auto_download_linux` / `auto_download_windows` 表示面板是否已内置对应通道
   和平台的二进制并通过 SHA-256 计算；为 `false` 时第 1 步从当前目录读取发布包
   文件安装到固定路径。
 
-Linux 分步第 2 步（`setup_command_linux`）的 modern 示例：
+Linux 分步命令（`direct_run_command_linux`）的 modern 示例（不持久化）：
+
+```bash
+chmod +x ./suncrow-runner && ./suncrow-runner enroll --panel https://panel:8443 \
+  --ca-fingerprint sha256:... --token "<one-time-token>" \
+  --data-dir ./suncrow-agent \
+  --execution-mode tunnel --build-channel modern
+```
+
+Windows 对应命令为
+`.\suncrow-runner.exe enroll --panel https://panel:8443 --ca-fingerprint sha256:... --token "<one-time-token>" --data-dir .\suncrow-agent --execution-mode tunnel --build-channel modern`。
+
+Linux 固定路径分步第 2 步（`setup_command_linux`）的 modern 示例：
 
 ```bash
 BIN=/usr/local/bin/suncrow-runner

@@ -59,6 +59,66 @@ docker compose -f docker-compose.ghcr.yml up -d
 `docker-compose.sandbox.yml` is kept as a compatibility overlay; it is no longer
 required.
 
+## Task network address pool and cleanup
+
+Each task gets its own internal bridge network (`suncrow-task-<id>`). The runner
+now allocates these from a dedicated IPv4 pool instead of letting every task
+consume a Docker default-pool `/16` (Docker's default pool has only about 31
+network slots, and the shared Compose networks consume several of them).
+
+The defaults are:
+
+```bash
+SUNCROW_TASK_SUBNET_POOL=10.200.0.0/16
+SUNCROW_TASK_SUBNET_BITS=29
+```
+
+- `/29` provides eight addresses per task, enough for the gateway, worker and
+  egress proxy. The default pool therefore supports 8192 task networks.
+- The pool must be dedicated and must not overlap Docker's default networks,
+  `egress-net`, `SUNCROW_RUNNER_NET`, company LANs or VPN routes. Change
+  `SUNCROW_TASK_SUBNET_POOL` if `10.200.0.0/16` is already routed in your
+  environment.
+- `SUNCROW_TASK_SUBNET_BITS` is the prefix length of each task subnet. It must
+  be at most `/29` (for example `/28` is larger and allowed, while `/30` is
+  rejected) so a task still has room for the gateway, worker and proxy.
+  Capacity is capped at 65536 task networks to reject accidental pools such as
+  `0.0.0.0/0`.
+- Set `SUNCROW_TASK_SUBNET_POOL=off` only for development or an explicit
+  fallback to Docker's automatic allocation. That mode can exhaust Docker's
+  default `/16` pool again.
+- Allocation reads Docker's current network list under a mutex, marks every
+  overlapping subnet as occupied, and creates the first free slot with explicit
+  IPAM (`Driver: default`, subnet and gateway). Concurrent subnet conflicts are
+  re-read and retried. Existing same-name task networks are still reused after
+  verifying `Internal=true` and the runner/task labels, so upgrades do not
+  break tasks whose networks were created outside the pool. Network creation
+  enables Docker's duplicate-name check and treats both same-name and subnet
+  overlap conflicts as retryable races.
+- If every slot is occupied, the runner returns HTTP 503 with
+  `task_network_pool_exhausted`. The panel maps this to a typed unavailable
+  error and pauses the task instead of letting it loop with failed tool calls.
+- `GET /v1/health` includes `task_network_pool` with `cidr`, `subnet_bits`,
+  `capacity` and `used` so operators can see pool pressure before it is full.
+  The status is cached briefly between health checks and refreshed immediately
+  after this runner creates, removes or sweeps a network.
+
+The runner also removes abandoned task networks. At startup and every five
+minutes it lists networks carrying both `suncrow.managed_by=suncrow-runner` and
+the configured `SUNCROW_TASK_NET_PREFIX`. It skips networks owned by an active
+in-memory task, inspects each candidate again immediately before deletion, and
+removes it only when the inspect proves the network has zero attached
+containers. Networks still carrying a worker or proxy are never swept.
+
+Deleting a task always removes its worker, egress proxy and task network while
+preserving `/app/data/tasks/<id>`. Archiving now performs the same sandbox
+release before the archive transaction deletes the task's execution route; the
+workspace is retained for the archive package. If that best-effort release
+fails, the archive still commits and records a warning on the archive job. The
+periodic sweep reclaims containerless networks once the runner no longer tracks
+the task, including after a restart; an in-process partial cleanup remains
+retryable through `Delete`.
+
 ## Breaking change: `SUNCROW_SANDBOX=required` by default
 
 Starting with this release, `SUNCROW_SANDBOX` defaults to **`required`**. If

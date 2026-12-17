@@ -464,9 +464,9 @@ func ParseSecretKey(s string) ([]byte, error) {
 
 // RotateSecretKey decrypts every sealed secret across all secretColumns with
 // oldKey, re-encrypts them under newKey with fresh nonces, and optionally
-// increments auth.password_version to invalidate all existing JWT sessions, all
-// inside one atomic database transaction under the schema advisory lock.
-func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalidateSessions bool) (rotated int, newPwdVersion int64, err error) {
+// revokes every active user session, all inside one atomic database transaction
+// under the schema advisory lock.
+func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalidateSessions bool) (rotated int, revokedSessions int64, err error) {
 	oldBox, err := newSecretBox(oldKey)
 	if err != nil {
 		return 0, 0, fmt.Errorf("old secret key: %w", err)
@@ -559,18 +559,12 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		}
 
 		if invalidateSessions {
-			var rawVer string
-			var cur int64
-			err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key='auth.password_version'`).Scan(&rawVer)
-			if err != nil && err != sql.ErrNoRows {
-				return fmt.Errorf("read auth.password_version: %w", err)
+			res, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at=now() WHERE revoked_at IS NULL`)
+			if err != nil {
+				return fmt.Errorf("revoke user sessions: %w", err)
 			}
-			if err == nil {
-				_, _ = fmt.Sscan(strings.TrimSpace(rawVer), &cur)
-			}
-			newPwdVersion = cur + 1
-			if _, err := tx.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES ('auth.password_version', $1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, fmt.Sprintf("%d", newPwdVersion)); err != nil {
-				return fmt.Errorf("bump auth.password_version: %w", err)
+			if revokedSessions, err = res.RowsAffected(); err != nil {
+				return fmt.Errorf("count revoked user sessions: %w", err)
 			}
 		}
 
@@ -582,5 +576,5 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		trafficTraceKey.Store(&sub)
 		return nil
 	})
-	return rotated, newPwdVersion, err
+	return rotated, revokedSessions, err
 }

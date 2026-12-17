@@ -516,6 +516,10 @@ func (s *Server) listAccessActionFindings(w http.ResponseWriter, r *http.Request
 // broadcaster it converges across panel instances: every instance tails the
 // same audit_events sequence.
 func (s *Server) accessEvents(w http.ResponseWriter, r *http.Request) {
+	tok := extractToken(r)
+	if !s.requireStreamAccess(w, tok, perm.View) {
+		return
+	}
 	cfg, ok := s.loadAccessConfig(w)
 	if !ok || !s.accessReadable(w, r, cfg) {
 		return
@@ -539,8 +543,14 @@ func (s *Server) accessEvents(w http.ResponseWriter, r *http.Request) {
 	keepAlive := time.NewTicker(15 * time.Second)
 	defer keepAlive.Stop()
 	for {
+		if !s.streamAllowed(tok, perm.View) {
+			return
+		}
 		events, next, err := s.accessDB().ListAccessEvents(r.Context(), after, company, 100)
 		if err == nil {
+			if len(events) > 0 && !s.streamAllowed(tok, perm.View) {
+				return
+			}
 			for _, event := range events {
 				raw, _ := json.Marshal(event)
 				_, _ = fmt.Fprintf(w, "id: %d\nevent: access\ndata: %s\n\n", event.ID, raw)
@@ -555,6 +565,9 @@ func (s *Server) accessEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-ticker.C:
 		case <-keepAlive.C:
+			if !s.streamAllowed(tok, perm.View) {
+				return
+			}
 			_, _ = io.WriteString(w, ": keep-alive\n\n")
 			flusher.Flush()
 		}

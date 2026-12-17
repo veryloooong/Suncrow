@@ -531,8 +531,7 @@ func (s *Server) cancelSideRequest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if !s.requireStreamAccess(w, tok, perm.Operate) {
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -559,7 +558,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		if !s.sessionOK(tok) {
+		if !s.streamAllowed(tok, perm.Operate) {
 			return
 		}
 		e := first
@@ -591,6 +590,9 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-tick.C:
 		case <-heartbeat.C:
+			if !s.streamAllowed(tok, perm.Operate) {
+				return
+			}
 			fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
 		}

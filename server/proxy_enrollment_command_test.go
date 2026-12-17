@@ -324,3 +324,126 @@ func TestShortInstallCommandsRequireDownloadBaseURL(t *testing.T) {
 		t.Fatalf("expected empty short install commands, got %q / %q", commands.InstallLinux, commands.InstallWindows)
 	}
 }
+
+func TestDirectEnrollmentCommands(t *testing.T) {
+	commands := buildProxyEnrollmentCommands(enrollmentCommandTestInput())
+
+	if commands.DirectBinaryLinux != "./suncrow-runner" {
+		t.Errorf("direct linux binary = %q, want ./suncrow-runner", commands.DirectBinaryLinux)
+	}
+	if commands.DirectBinaryWindows != `.\suncrow-runner.exe` {
+		t.Errorf("direct windows binary = %q, want .\\suncrow-runner.exe", commands.DirectBinaryWindows)
+	}
+
+	if commands.DirectDownloadLinux != `BASE='https://panel.example:9443'; TOKEN='sc_enroll_0123456789abcdef0123456789abcdef'; case "$(uname -m)" in aarch64|arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac; curl -fsSL "$BASE/api/proxy/agent/modern/linux/$ARCH?token=$TOKEN" -o './suncrow-runner'` {
+		t.Errorf("unexpected direct linux download command: %q", commands.DirectDownloadLinux)
+	}
+	requireNotContains(t, "direct linux download", commands.DirectDownloadLinux,
+		"sudo", "install -m", "/usr/local/bin", "mktemp", "sha256sum", " enroll ",
+	)
+
+	requireContains(t, "direct linux run", commands.DirectRunLinux,
+		`chmod +x './suncrow-runner' && './suncrow-runner' enroll `,
+		`--panel 'https://panel.example:8443'`,
+		`--token 'sc_enroll_0123456789abcdef0123456789abcdef'`,
+		`--ca-fingerprint 'sha256:abcdef0123456789'`,
+		`--data-dir './suncrow-agent'`,
+		`--execution-mode 'tunnel'`,
+		`--build-channel 'modern'`,
+	)
+	requireNotContains(t, "direct linux run", commands.DirectRunLinux,
+		`--run=false`, "install-service", "systemctl", "sudo", "/var/lib/suncrow", "/usr/local/bin",
+	)
+
+	if commands.DirectDownloadWindows != `Invoke-WebRequest -UseBasicParsing -Uri 'https://panel.example:9443/api/proxy/agent/modern/windows/amd64?token=sc_enroll_0123456789abcdef0123456789abcdef' -OutFile '.\suncrow-runner.exe'` {
+		t.Errorf("unexpected direct windows download command: %q", commands.DirectDownloadWindows)
+	}
+	requireNotContains(t, "direct windows download", commands.DirectDownloadWindows,
+		"install-service", `C:\Program Files`, "Get-FileHash", " enroll ",
+	)
+
+	requireContains(t, "direct windows run", commands.DirectRunWindows,
+		`.\suncrow-runner.exe enroll `,
+		`--panel "https://panel.example:8443"`,
+		`--token "sc_enroll_0123456789abcdef0123456789abcdef"`,
+		`--ca-fingerprint "sha256:abcdef0123456789"`,
+		`--data-dir ".\suncrow-agent"`,
+		`--execution-mode "tunnel"`,
+		`--build-channel "modern"`,
+	)
+	requireNotContains(t, "direct windows run", commands.DirectRunWindows,
+		`--run=false`, "install-service", "sc.exe", "Start-Service", `C:\Program Files`, `C:\ProgramData`,
+	)
+}
+
+func TestDirectEnrollmentCommandsLegacyAndWorker(t *testing.T) {
+	legacy := enrollmentCommandTestInput()
+	legacy.Channel = "legacy"
+	legacy.LinuxChecksums = map[string]string{"amd64": strings.Repeat("d", 64)}
+	legacyCommands := buildProxyEnrollmentCommands(legacy)
+
+	if legacyCommands.DirectBinaryLinux != "./suncrow-runner-legacy" ||
+		legacyCommands.DirectBinaryWindows != `.\suncrow-runner-legacy.exe` {
+		t.Fatalf("unexpected legacy direct binaries: %q, %q",
+			legacyCommands.DirectBinaryLinux, legacyCommands.DirectBinaryWindows)
+	}
+	requireContains(t, "legacy direct linux download", legacyCommands.DirectDownloadLinux,
+		`/api/proxy/agent/legacy/linux/$ARCH?token=$TOKEN`, `-o './suncrow-runner-legacy'`,
+	)
+	requireContains(t, "legacy direct linux run", legacyCommands.DirectRunLinux,
+		`'./suncrow-runner-legacy' enroll `, `--build-channel 'legacy'`, `--data-dir './suncrow-agent'`,
+	)
+	requireContains(t, "legacy direct windows download", legacyCommands.DirectDownloadWindows,
+		`/api/proxy/agent/legacy/windows/amd64?token=`, `-OutFile '.\suncrow-runner-legacy.exe'`,
+	)
+	requireContains(t, "legacy direct windows run", legacyCommands.DirectRunWindows,
+		`.\suncrow-runner-legacy.exe enroll `, `--build-channel "legacy"`, `--data-dir ".\suncrow-agent"`,
+	)
+
+	worker := enrollmentCommandTestInput()
+	worker.Mode = "worker"
+	worker.WorkerMode = true
+	workerCommands := buildProxyEnrollmentCommands(worker)
+	requireContains(t, "worker direct linux run", workerCommands.DirectRunLinux,
+		`--execution-mode 'worker'`, `--egress-listen 0.0.0.0:0`, `--data-dir './suncrow-agent'`,
+	)
+	requireContains(t, "worker direct windows run", workerCommands.DirectRunWindows,
+		`--execution-mode "worker"`, `--egress-listen 0.0.0.0:0`, `--data-dir ".\suncrow-agent"`,
+	)
+}
+
+func TestDirectEnrollmentCommandsWithoutBundledBinary(t *testing.T) {
+	in := enrollmentCommandTestInput()
+	in.Channel = "legacy"
+	in.DownloadBaseURL = ""
+	in.LinuxChecksums = nil
+	in.WindowsChecksum = ""
+	commands := buildProxyEnrollmentCommands(in)
+
+	if commands.DirectDownloadLinux != "" || commands.DirectDownloadWindows != "" {
+		t.Fatalf("expected no direct download commands, got %q / %q",
+			commands.DirectDownloadLinux, commands.DirectDownloadWindows)
+	}
+	requireContains(t, "fallback direct linux run", commands.DirectRunLinux,
+		`'./suncrow-runner-legacy' enroll `, `--data-dir './suncrow-agent'`,
+	)
+	requireContains(t, "fallback direct windows run", commands.DirectRunWindows,
+		`.\suncrow-runner-legacy.exe enroll `, `--data-dir ".\suncrow-agent"`,
+	)
+}
+
+func TestDirectEnrollmentDownloadsQuoteInputs(t *testing.T) {
+	in := enrollmentCommandTestInput()
+	in.DownloadBaseURL = "https://panel.example:9443/o'brien"
+	in.Token = "sc_enroll_quote'test_0123456789abcdef"
+	commands := buildProxyEnrollmentCommands(in)
+
+	requireContains(t, "linux direct download quoting", commands.DirectDownloadLinux,
+		`BASE='https://panel.example:9443/o'\''brien'`,
+		`TOKEN='sc_enroll_quote'\''test_0123456789abcdef'`,
+	)
+	requireContains(t, "windows direct download quoting", commands.DirectDownloadWindows,
+		`-Uri 'https://panel.example:9443/o''brien/api/proxy/agent/modern/windows/amd64?token=sc_enroll_quote''test_0123456789abcdef'`,
+		`-OutFile '.\suncrow-runner.exe'`,
+	)
+}

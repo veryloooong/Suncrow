@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1065,6 +1066,84 @@ func TestResolveInterceptByRecordsApprover(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "approver") {
 		t.Fatalf("a system decision recorded an approver: %s", raw)
+	}
+}
+
+// Human decisions record the numeric Suncrow user id next to the display
+// approver, for classic asks, target requests and the pins they create.
+func TestApprovalActorsRecordUserID(t *testing.T) {
+	d := openTargetDB(t)
+	user, err := d.CreateUser(NewUser{
+		Username: fmt.Sprintf("approval-actor-%d", time.Now().UnixNano()),
+		Role:     UserRoleOperator,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM users WHERE id=$1`, user.ID) })
+	actor := ApprovalActor{UserID: user.ID, Username: user.Username, Source: "chat:telegram:7"}
+
+	task := targetTask(t, d, TaskCreateOptions{})
+	scope := TargetScopeRef{TaskID: task.ID}
+	targetID, created := openTargetRequest(t, d, scope, "actor.example.com", 443, "203.0.113.7")
+	if !created {
+		t.Fatal("target request was not created")
+	}
+	pin, ok, err := d.ResolveTargetRequestWithActor(targetID, true, actor, nil)
+	if err != nil || !ok || pin == nil {
+		t.Fatalf("approve target: pin=%+v ok=%v err=%v", pin, ok, err)
+	}
+	if pin.DecidedBy != user.Username || pin.DecidedFrom != actor.Source {
+		t.Fatalf("pin attribution = by %q from %q", pin.DecidedBy, pin.DecidedFrom)
+	}
+	var pinUserID sql.NullInt64
+	if err := d.QueryRow(`SELECT decided_by_user_id FROM target_pins WHERE id=$1`, pin.ID).Scan(&pinUserID); err != nil {
+		t.Fatal(err)
+	}
+	if !pinUserID.Valid || pinUserID.Int64 != user.ID {
+		t.Fatalf("target_pins.decided_by_user_id = %+v, want %d", pinUserID, user.ID)
+	}
+	var pendingUserID sql.NullInt64
+	if err := d.QueryRow(`SELECT decided_by_user_id FROM intercept_pending WHERE id=$1`, targetID).Scan(&pendingUserID); err != nil {
+		t.Fatal(err)
+	}
+	if !pendingUserID.Valid || pendingUserID.Int64 != user.ID {
+		t.Fatalf("intercept_pending.decided_by_user_id = %+v, want %d", pendingUserID, user.ID)
+	}
+
+	deniedID, created := openTargetRequest(t, d, scope, "denied-actor.example.com", 443, "203.0.113.8")
+	if !created {
+		t.Fatal("denied target request was not created")
+	}
+	if pin, ok, err := d.ResolveTargetRequestWithActor(deniedID, false, actor, nil); err != nil || !ok || pin != nil {
+		t.Fatalf("deny target: pin=%+v ok=%v err=%v", pin, ok, err)
+	}
+	if err := d.QueryRow(`SELECT decided_by_user_id FROM intercept_pending WHERE id=$1`, deniedID).Scan(&pendingUserID); err != nil {
+		t.Fatal(err)
+	}
+	if !pendingUserID.Valid || pendingUserID.Int64 != user.ID {
+		t.Fatalf("denied intercept_pending.decided_by_user_id = %+v, want %d", pendingUserID, user.ID)
+	}
+
+	classicID, err := d.CreateInterceptPending(0, 0, strconv.FormatInt(task.ID, 10), "worker", "Bash", nil, "classic ask",
+		&InterceptAudit{InitialAction: "ask", ExecutionStatus: "not_started", Correlation: "exact"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.ResolveInterceptByActor(classicID, "allowed", "allow", "user approved execution", "human", actor); err != nil || !ok {
+		t.Fatalf("resolve classic ask: ok=%v err=%v", ok, err)
+	}
+	var auditRaw []byte
+	if err := d.QueryRow(`SELECT decided_by_user_id, audit::text FROM intercept_pending WHERE id=$1`, classicID).Scan(&pendingUserID, &auditRaw); err != nil {
+		t.Fatal(err)
+	}
+	var classicAudit map[string]any
+	if err := json.Unmarshal(auditRaw, &classicAudit); err != nil {
+		t.Fatalf("classic audit JSON: %v (%s)", err, auditRaw)
+	}
+	if !pendingUserID.Valid || pendingUserID.Int64 != user.ID ||
+		classicAudit["approver"] != user.Username || classicAudit["approver_addr"] != actor.Source {
+		t.Fatalf("classic attribution: user_id=%+v audit=%v", pendingUserID, classicAudit)
 	}
 }
 

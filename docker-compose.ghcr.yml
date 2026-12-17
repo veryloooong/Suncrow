@@ -81,6 +81,8 @@ services:
       SUNCROW_AGENT_SERVER_NAMES: ${SUNCROW_AGENT_SERVER_NAMES:-}
       SUNCROW_AGENT_SERVER_IPS: ${SUNCROW_AGENT_SERVER_IPS:-}
       SUNCROW_TRUSTED_PROXIES: ${SUNCROW_TRUSTED_PROXIES:-}
+      # Optional user/auth audit retention in days; empty or 0 disables pruning.
+      SUNCROW_USER_AUDIT_RETENTION_DAYS: ${SUNCROW_USER_AUDIT_RETENTION_DAYS:-}
       # Optional MaxMind-compatible MMDB. Unset: auto-detect <data>/geoip/*.mmdb.
       SUNCROW_GEOIP_DB: ${SUNCROW_GEOIP_DB:-}
       # Loopback is denied by default for SSRF protection. Set either switch to
@@ -141,6 +143,8 @@ services:
       SUNCROW_TASK_NET_PREFIX: ${SUNCROW_TASK_NET_PREFIX:-suncrow-task-}
       SUNCROW_EGRESS_NET: ${SUNCROW_EGRESS_NET:-egress-net}
       SUNCROW_TASK_DNS: ${SUNCROW_TASK_DNS:-}
+      SUNCROW_TASK_SUBNET_POOL: ${SUNCROW_TASK_SUBNET_POOL:-10.200.0.0/16}
+      SUNCROW_TASK_SUBNET_BITS: ${SUNCROW_TASK_SUBNET_BITS:-29}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$SUNCROW_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s

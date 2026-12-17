@@ -1505,7 +1505,7 @@ function EnrollmentDialog({
               }}
             >
               <DownloadIcon className="size-3.5" />
-              {t("Manual installation")}
+              {t("Step-by-step")}
             </button>
           </div>
           {quickCommand ? (
@@ -1562,10 +1562,13 @@ function EnrollmentDialog({
     } else {
       const isWindows = platform === "windows";
       const autoDownload = isWindows ? Boolean(data.auto_download_windows) : Boolean(data.auto_download_linux);
-      const downloadCommand = isWindows ? data.download_command_windows : data.download_command_linux;
-      const setupCommand = isWindows ? data.setup_command_windows : data.setup_command_linux;
-      const binaryPath = isWindows ? data.binary_path_windows : data.binary_path_linux;
-      const isLegacyLinux = data.build_channel === "legacy" && !isWindows;
+      const downloadCommand = isWindows
+        ? (data.direct_download_command_windows ?? "")
+        : (data.direct_download_command_linux ?? "");
+      const runCommand = isWindows ? (data.direct_run_command_windows ?? "") : (data.direct_run_command_linux ?? "");
+      const binaryName = isWindows
+        ? (data.direct_binary_windows ?? "suncrow-runner.exe")
+        : (data.direct_binary_linux ?? "./suncrow-runner");
       body = (
         <div className="space-y-3 py-1">
           <div className="flex items-center justify-between gap-2">
@@ -1604,59 +1607,78 @@ function EnrollmentDialog({
               </Badge>
             )}
           </div>
-          {!autoDownload ? (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
-              <div className="font-medium text-amber-700">{t("Manual binary required")}</div>
-              <p className="mt-1 text-muted-foreground leading-relaxed">
-                {t(
-                  "No {platform} binary is bundled for this channel. Step 1 expects the release file in the current directory and installs it to {path}.",
-                  { platform: isWindows ? "Windows" : "Linux", path: binaryPath },
-                )}
-              </p>
-            </div>
-          ) : null}
           <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
             <div className="flex items-center gap-2">
               <span className="flex size-5 items-center justify-center rounded-full bg-primary/10 font-medium text-[11px] text-primary">
                 1
               </span>
-              <div className="font-medium text-sm">
-                {autoDownload ? t("Download and verify binary") : t("Prepare binary")}
-              </div>
+              <div className="font-medium text-sm">{t("Download executable")}</div>
             </div>
-            <p className="text-muted-foreground text-xs leading-relaxed">
-              {autoDownload
-                ? t("Downloads the matching binary, verifies SHA-256, and installs it to a fixed path.")
-                : t(
-                    "Installs the release binary from the current directory to a fixed path so the service never points at a temporary file.",
-                  )}
-            </p>
-            <CommandBlock
-              command={downloadCommand}
-              copied={copied === `${platform}-download`}
-              onCopy={() => void copyCommand(`${platform}-download`, downloadCommand)}
-            />
+            {autoDownload && downloadCommand ? (
+              <>
+                <p className="text-muted-foreground text-xs leading-relaxed">
+                  {t("Downloads the matching binary into the current directory. No fixed install path is required.")}
+                </p>
+                <CommandBlock
+                  command={downloadCommand}
+                  copied={copied === `${platform}-direct-download`}
+                  onCopy={() => void copyCommand(`${platform}-direct-download`, downloadCommand)}
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  {t("If you download or copy the file another way, save it as {name}.", {
+                    name: binaryName,
+                  })}
+                </p>
+              </>
+            ) : (
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
+                <div className="font-medium text-amber-700">{t("Manual binary required")}</div>
+                <p className="mt-1 text-muted-foreground leading-relaxed">
+                  {t("No {platform} binary is bundled for this channel. Copy the release file to {name}.", {
+                    platform: isWindows ? "Windows" : "Linux",
+                    name: binaryName,
+                  })}
+                </p>
+              </div>
+            )}
           </div>
           <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
             <div className="flex items-center gap-2">
               <span className="flex size-5 items-center justify-center rounded-full bg-primary/10 font-medium text-[11px] text-primary">
                 2
               </span>
-              <div className="font-medium text-sm">
-                {isLegacyLinux ? t("Enroll agent") : t("Configure and install service")}
-              </div>
+              <div className="font-medium text-sm">{t("Configure and run in foreground")}</div>
             </div>
             <p className="text-muted-foreground text-xs leading-relaxed">
-              {isLegacyLinux
-                ? t("Writes node credentials and runs the legacy link in the foreground.")
-                : t("Writes node credentials, registers the service from the fixed path, and starts it.")}
+              {t(
+                "Writes node credentials and runs the outbound link in this terminal. Keep the terminal open and approve the node on this page.",
+              )}
             </p>
-            <CommandBlock
-              command={setupCommand}
-              copied={copied === `${platform}-setup`}
-              onCopy={() => void copyCommand(`${platform}-setup`, setupCommand)}
-            />
+            {runCommand ? (
+              <CommandBlock
+                command={runCommand}
+                copied={copied === `${platform}-direct-run`}
+                onCopy={() => void copyCommand(`${platform}-direct-run`, runCommand)}
+              />
+            ) : (
+              <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-destructive text-xs">
+                {t("Could not generate the install command")}
+              </div>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              {isWindows
+                ? t("Run in PowerShell as Administrator from the directory containing the executable.")
+                : t("Run from a writable directory as a normal user; root is not required.")}
+            </p>
           </div>
+          <div className="rounded-lg border border-muted-foreground/20 bg-muted/30 p-3 text-muted-foreground text-xs leading-relaxed">
+            {t(
+              "Closing this terminal stops the agent. Use the one-click install if the node must stay online after logout or reboot.",
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {t("Single-use token, valid for 15 minutes. No inbound port is required.")}
+          </p>
           {data.build_channel === "legacy" ? (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
               <div className="font-medium text-amber-700">{t("Compatibility build")}</div>
@@ -1688,7 +1710,7 @@ function EnrollmentDialog({
             ) : (
               <TerminalIcon className="size-4 shrink-0" />
             )}
-            <span className="truncate">{view === "manual" ? t("Manual installation") : t("Install proxy agent")}</span>
+            <span className="truncate">{view === "manual" ? t("Step-by-step") : t("Install proxy agent")}</span>
           </DialogTitle>
           <DialogDescription>
             {node ? (
@@ -1698,7 +1720,9 @@ function EnrollmentDialog({
               </>
             ) : null}
             {view === "manual"
-              ? t("Download the agent and configure the service in two steps.")
+              ? t(
+                  "Download the executable, then configure and run it in the foreground. No service is installed and closing the terminal stops the agent.",
+                )
               : t("Run one command as administrator; it downloads, enrolls, and starts the agent automatically.")}
           </DialogDescription>
         </DialogHeader>

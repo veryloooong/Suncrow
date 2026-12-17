@@ -56,11 +56,15 @@ function ComboboxInput({
   disabled = false,
   showTrigger = true,
   showClear = false,
+  clearLabel = "Clear selection",
+  triggerLabel = "Toggle options",
   ...props
 }: ComboboxPrimitive.Input.Props & {
   leading?: React.ReactNode
   showTrigger?: boolean
   showClear?: boolean
+  clearLabel?: string
+  triggerLabel?: string
 }) {
   return (
     <InputGroup className={cn("w-auto", className)}>
@@ -73,20 +77,20 @@ function ComboboxInput({
         render={<InputGroupInput disabled={disabled} />}
         {...props}
       />
-      <InputGroupAddon align="inline-end">
+      <InputGroupAddon align="inline-end" className="gap-0.5 pr-1.5">
+        {showClear && <ComboboxClear disabled={disabled} aria-label={clearLabel} />}
         {showTrigger && (
           <InputGroupButton
             size="icon-xs"
             variant="ghost"
             asChild
             data-slot="input-group-button"
-            className="group-has-data-[slot=combobox-clear]/input-group:hidden data-pressed:bg-transparent"
+            className="data-pressed:bg-transparent"
             disabled={disabled}
           >
-            <ComboboxTrigger />
+            <ComboboxTrigger aria-label={triggerLabel} />
           </InputGroupButton>
         )}
-        {showClear && <ComboboxClear disabled={disabled} />}
       </InputGroupAddon>
       {children}
     </InputGroup>

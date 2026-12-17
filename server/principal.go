@@ -12,6 +12,8 @@ import (
 	"github.com/LCUstiEcho/suncrow/server/perm"
 )
 
+const sessionTouchInterval = 5 * time.Minute
+
 // Principal is the authenticated user and service-side session behind one
 // request. Role permissions are resolved from User.Role, never from the JWT.
 type Principal struct {
@@ -73,6 +75,13 @@ func (s *Server) principalFromClaims(claims *sessionClaims) (*Principal, error) 
 	if user == nil || user.DisabledAt != nil {
 		return nil, errors.New("user is disabled or missing")
 	}
+	// Keep last_seen_at useful for the active-session UI without writing on
+	// every request. Failures are best effort and must not break the request.
+	if session.LastSeenAt.IsZero() || time.Since(session.LastSeenAt) >= sessionTouchInterval {
+		if ok, err := s.m.pg.TouchSession(session.ID); err == nil && ok {
+			session.LastSeenAt = time.Now()
+		}
+	}
 	return &Principal{User: user, Session: session}, nil
 }
 
@@ -102,4 +111,43 @@ func (s *Server) principal(r *http.Request) *Principal {
 		return nil
 	}
 	return p
+}
+
+// streamPrincipal revalidates a long-lived connection against the database:
+// the session must still be active, the user enabled, and the role must still
+// contain the route's capability. It returns the HTTP status to use when the
+// check fails (401 for an invalid session, 403 for lost permission).
+func (s *Server) streamPrincipal(token string, need perm.Perm) (*Principal, int) {
+	p, err := s.authenticate(token)
+	if err != nil || p == nil {
+		return nil, http.StatusUnauthorized
+	}
+	if !p.Permissions().Has(need) {
+		return nil, http.StatusForbidden
+	}
+	if need != perm.Self && p.User != nil && p.User.MustChangePassword {
+		return nil, http.StatusForbidden
+	}
+	return p, http.StatusOK
+}
+
+// streamAllowed is the heartbeat check used once an SSE response has started.
+func (s *Server) streamAllowed(token string, need perm.Perm) bool {
+	p, _ := s.streamPrincipal(token, need)
+	return p != nil
+}
+
+// requireStreamAccess runs the same database-backed checks before the first
+// SSE event and writes the appropriate HTTP error.
+func (s *Server) requireStreamAccess(w http.ResponseWriter, token string, need perm.Perm) bool {
+	p, status := s.streamPrincipal(token, need)
+	if p != nil {
+		return true
+	}
+	if status == http.StatusForbidden {
+		writeErr(w, http.StatusForbidden, "Forbidden")
+		return false
+	}
+	writeErr(w, http.StatusUnauthorized, "token is invalid or expired")
+	return false
 }

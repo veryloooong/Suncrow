@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
@@ -325,5 +326,106 @@ func TestHealthHidesVersionWithoutToken(t *testing.T) {
 	var body map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["version"] != BuildVersion || body["service"] != "suncrow" {
 		t.Fatalf("valid token: body=%s want service and version", w.Body.String())
+	}
+}
+
+func TestUsernameLimiterProgressiveBackoffAndReset(t *testing.T) {
+	clk := newFakeClock()
+	l := newUsernameLimiter(clk.now)
+	for i := range loginAccountMaxFailures - 1 {
+		if wait := l.allow("Alice"); wait != 0 {
+			t.Fatalf("attempt %d unexpectedly blocked for %v", i+1, wait)
+		}
+		if wait := l.fail("Alice"); wait != 0 {
+			t.Fatalf("failure %d returned unexpected block %v", i+1, wait)
+		}
+	}
+	if wait := l.allow("ALICE "); wait != 0 {
+		t.Fatalf("threshold attempt blocked for %v", wait)
+	}
+	if wait := l.fail("alice"); wait != loginAccountBaseDelay {
+		t.Fatalf("first backoff=%v want %v", wait, loginAccountBaseDelay)
+	}
+	if wait := l.allow("Alice"); wait != loginAccountBaseDelay {
+		t.Fatalf("blocked wait=%v want %v", wait, loginAccountBaseDelay)
+	}
+	// Attempts during a block do not extend it.
+	clk.advance(loginAccountBaseDelay / 2)
+	if wait := l.allow("Alice"); wait != loginAccountBaseDelay/2 {
+		t.Fatalf("remaining wait=%v want %v", wait, loginAccountBaseDelay/2)
+	}
+	clk.advance(loginAccountBaseDelay / 2)
+	if wait := l.allow("Alice"); wait != 0 {
+		t.Fatalf("after block expired: wait=%v want 0", wait)
+	}
+	if wait := l.fail("alice"); wait != 2*loginAccountBaseDelay {
+		t.Fatalf("second backoff=%v want %v", wait, 2*loginAccountBaseDelay)
+	}
+	l.reset("ALICE")
+	if wait := l.allow("alice"); wait != 0 {
+		t.Fatalf("after success reset: wait=%v want 0", wait)
+	}
+}
+
+func TestUsernameLimiterWindowAndEntryCap(t *testing.T) {
+	clk := newFakeClock()
+	l := newUsernameLimiter(clk.now)
+	for range loginAccountMaxFailures {
+		l.fail("window-user")
+	}
+	clk.advance(loginAccountWindow)
+	if wait := l.allow("window-user"); wait != 0 {
+		t.Fatalf("after failure window: wait=%v want 0", wait)
+	}
+	if wait := l.fail("window-user"); wait != 0 {
+		t.Fatalf("new window started already blocked: %v", wait)
+	}
+
+	clk2 := newFakeClock()
+	l2 := newUsernameLimiter(clk2.now)
+	for i := range loginAccountMaxEntries {
+		l2.fail(fmt.Sprintf("user-%d", i))
+		clk2.advance(time.Millisecond)
+	}
+	l2.fail("new-user")
+	if len(l2.entries) != loginAccountMaxEntries {
+		t.Fatalf("entries=%d want cap %d", len(l2.entries), loginAccountMaxEntries)
+	}
+	if _, ok := l2.entries[loginUsernameKey("user-0")]; ok {
+		t.Fatal("oldest username entry was not evicted")
+	}
+	if _, ok := l2.entries[loginUsernameKey("new-user")]; !ok {
+		t.Fatal("newest username entry was not kept")
+	}
+}
+
+func TestLoginUsernameBackoffAcrossIPs(t *testing.T) {
+	clk := newFakeClock()
+	s, post := loginServer(t, clk)
+	s.accountLimit = newUsernameLimiter(clk.now)
+	attempt := func(n int, password string) *httptest.ResponseRecorder {
+		return post(fmt.Sprintf("198.51.100.%d:40000", n), password, nil)
+	}
+	for i := 1; i <= loginAccountMaxFailures; i++ {
+		if w := attempt(i, "wrong-password"); w.Code != http.StatusUnauthorized {
+			t.Fatalf("failure %d: status=%d want 401; body=%s", i, w.Code, w.Body.String())
+		}
+	}
+	w := attempt(20, oldPassword)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("blocked username: status=%d want 429; body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Retry-After"); got != "2" {
+		t.Fatalf("Retry-After=%q want 2", got)
+	}
+	clk.advance(time.Second)
+	w = attempt(21, "wrong-password")
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {
+		t.Fatalf("blocked attempt: status=%d Retry-After=%q", w.Code, w.Header().Get("Retry-After"))
+	}
+	// The blocked attempt above must not extend the original 2-second block.
+	clk.advance(time.Second)
+	if w := attempt(22, oldPassword); w.Code != http.StatusOK {
+		t.Fatalf("after username block: status=%d body=%s", w.Code, w.Body.String())
 	}
 }

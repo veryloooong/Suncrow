@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { PlugZapIcon, SaveIcon } from "lucide-react";
+import { Link2, PlugZapIcon, RefreshCw, SaveIcon, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -10,11 +10,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { ChatBridgeStatus } from "@/lib/types";
+import type { AdminUserSummary, ChatBridgeStatus, ChatBridgeUserLink } from "@/lib/types";
 
 import { chatBridgePageReducer, initialChatBridgePageState } from "../_state/chat-bridge-page.reducer";
 
@@ -44,6 +46,61 @@ function StatusBadge({ status }: { status: ChatBridgeStatus }) {
   }
 }
 
+function canApproveRole(role: string) {
+  return role === "admin" || role === "operator";
+}
+
+function roleLabel(role: string) {
+  if (role === "admin") return t("Administrator");
+  if (role === "viewer") return t("Viewer");
+  return t("Operator");
+}
+
+function approverAvailabilityNote(user: AdminUserSummary) {
+  if (user.disabled_at) return t("Disabled");
+  if (!canApproveRole(user.role)) return t("Cannot approve");
+  return "";
+}
+
+function LinkApprovalBadge({ item }: { item: ChatBridgeUserLink }) {
+  if (!item.user_id) return <Badge variant="outline">{t("Not linked")}</Badge>;
+  if (item.can_approve) return <Badge variant="secondary">{t("Enabled")}</Badge>;
+  return <Badge variant="destructive">{t("Cannot approve")}</Badge>;
+}
+
+function ApproverSelect({
+  value,
+  users,
+  disabled,
+  onValueChange,
+}: {
+  value: string;
+  users: AdminUserSummary[];
+  disabled?: boolean;
+  onValueChange: (value: string) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={onValueChange} disabled={disabled}>
+      <SelectTrigger className="w-full bg-background sm:w-[230px]">
+        <SelectValue placeholder={t("Select a Suncrow user")} />
+      </SelectTrigger>
+      <SelectContent>
+        {users.map((user) => {
+          const available = !user.disabled_at && canApproveRole(user.role);
+          const note = approverAvailabilityNote(user);
+          return (
+            <SelectItem key={user.id} value={String(user.id)} disabled={!available}>
+              {user.username}
+              {user.display_name ? ` · ${user.display_name}` : ""} · {roleLabel(user.role)}
+              {note ? ` · ${note}` : ""}
+            </SelectItem>
+          );
+        })}
+      </SelectContent>
+    </Select>
+  );
+}
+
 // The bot configuration without a page heading, so it can live both in its own legacy route
 // and as a tab of the merged notifications page.
 export function ChatBotPanel() {
@@ -51,6 +108,12 @@ export function ChatBotPanel() {
   const { bridge, form, loaded } = state;
   const saving = state.requests.save.pending;
   const testing = state.requests.test.pending;
+  const [links, setLinks] = React.useState<ChatBridgeUserLink[]>([]);
+  const [approvalUsers, setApprovalUsers] = React.useState<AdminUserSummary[]>([]);
+  const [linksLoading, setLinksLoading] = React.useState(true);
+  const [linkBusy, setLinkBusy] = React.useState<string | null>(null);
+  const [newChatUserID, setNewChatUserID] = React.useState("");
+  const [newLinkUserID, setNewLinkUserID] = React.useState("");
 
   const load = React.useCallback(async (resetForm: boolean) => {
     const list = await api.chatBridges();
@@ -58,10 +121,32 @@ export function ChatBotPanel() {
     dispatch({ type: "bridgeLoaded", bridge: b, resetForm });
   }, []);
 
+  const loadLinks = React.useCallback(async () => {
+    setLinksLoading(true);
+    try {
+      setLinks(await api.chatBridgeLinks(KIND));
+    } catch (e) {
+      toast.error(t("Failed to load approval identities: {error}", { error: (e as Error).message }));
+    } finally {
+      setLinksLoading(false);
+    }
+  }, []);
+
+  const loadApprovalUsers = React.useCallback(async () => {
+    try {
+      const out = await api.adminUsers({ limit: 200 });
+      setApprovalUsers(out.users);
+    } catch (e) {
+      toast.error(t("Failed to load Suncrow users: {error}", { error: (e as Error).message }));
+    }
+  }, []);
+
   React.useEffect(() => {
     load(true).catch((e) =>
       toast.error(t("Failed to load the chat bot settings: {error}", { error: (e as Error).message })),
     );
+    void loadLinks();
+    void loadApprovalUsers();
     // Only the status is refreshed; the form keeps what the operator is typing.
     const id = window.setInterval(() => {
       load(false).catch(() => {
@@ -69,7 +154,7 @@ export function ChatBotPanel() {
       });
     }, STATUS_POLL_MS);
     return () => window.clearInterval(id);
-  }, [load]);
+  }, [load, loadLinks, loadApprovalUsers]);
 
   const storedToken = typeof bridge?.config.bot_token === "string" ? bridge.config.bot_token : "";
 
@@ -87,11 +172,61 @@ export function ChatBotPanel() {
         share_text: form.shareText,
       });
       dispatch({ type: "bridgeSaved", bridge: saved });
+      void loadLinks();
       toast.success(t("Saved"));
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     } finally {
       dispatch({ type: "request/finished", key: "save" });
+    }
+  }
+
+  async function bindUser(chatUserID: string, rawUserID: string) {
+    const chatID = chatUserID.trim();
+    const userID = Number(rawUserID);
+    if (!chatID) {
+      toast.error(t("Enter a chat user ID first."));
+      return;
+    }
+    if (!Number.isInteger(userID) || userID <= 0) {
+      toast.error(t("Select a Suncrow user first."));
+      return;
+    }
+    setLinkBusy(chatID);
+    try {
+      const saved = await api.chatBridgeLinkSet(KIND, chatID, userID);
+      setLinks((current) => {
+        const exists = current.some((item) => item.chat_user_id === saved.chat_user_id);
+        return exists
+          ? current.map((item) => (item.chat_user_id === saved.chat_user_id ? saved : item))
+          : [...current, saved];
+      });
+      setNewChatUserID("");
+      setNewLinkUserID("");
+      toast.success(t("Chat identity linked"));
+    } catch (e) {
+      toast.error(t("Link failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setLinkBusy(null);
+    }
+  }
+
+  async function unlinkUser(chatUserID: string) {
+    if (!window.confirm(t("Unlink this chat user from its Suncrow account?"))) return;
+    setLinkBusy(chatUserID);
+    try {
+      await api.chatBridgeLinkDelete(KIND, chatUserID);
+      setLinks((current) =>
+        current.flatMap((item) => {
+          if (item.chat_user_id !== chatUserID) return [item];
+          return item.in_allowlist ? [{ chat_user_id: item.chat_user_id, in_allowlist: true, can_approve: false }] : [];
+        }),
+      );
+      toast.success(t("Chat identity unlinked"));
+    } catch (e) {
+      toast.error(t("Unlink failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setLinkBusy(null);
     }
   }
 
@@ -283,6 +418,114 @@ export function ChatBotPanel() {
             )}{" "}
             {t("Links use the Link-back URL from the notification settings.")}
           </p>
+        </CardContent>
+      </Card>
+
+      <Card className="gap-3">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ShieldCheck className="size-4" />
+            {t("Approval identities")}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            {t(
+              "Chat users who press Allow or Block must be linked to an enabled Suncrow user with task approval permission. Unlinked chat users can still use non-approval commands.",
+            )}
+          </p>
+
+          {linksLoading && links.length === 0 && <Skeleton className="h-16 w-full" />}
+          {!linksLoading && links.length === 0 && (
+            <p className="rounded-lg border border-dashed bg-muted/20 px-3 py-2 text-muted-foreground text-xs">
+              {t("No chat identities yet. Add an allowed user above or link a chat user ID below.")}
+            </p>
+          )}
+          {links.length > 0 && (
+            <div className="grid gap-2">
+              <div className="flex justify-end">
+                <Button size="sm" variant="ghost" onClick={() => void loadLinks()} disabled={linksLoading}>
+                  <RefreshCw className={linksLoading ? "size-4 animate-spin" : "size-4"} />
+                  {t("Refresh")}
+                </Button>
+              </div>
+              {links.map((item) => (
+                <div
+                  key={item.chat_user_id}
+                  className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="font-mono text-xs">{item.chat_user_id}</code>
+                      <LinkApprovalBadge item={item} />
+                    </div>
+                    {item.user_id && (
+                      <p className="mt-1 truncate text-muted-foreground text-xs">
+                        {item.username}
+                        {item.display_name ? ` · ${item.display_name}` : ""} · {roleLabel(item.role ?? "viewer")}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ApproverSelect
+                      value={item.user_id ? String(item.user_id) : ""}
+                      users={approvalUsers}
+                      disabled={linkBusy === item.chat_user_id || approvalUsers.length === 0}
+                      onValueChange={(value) => void bindUser(item.chat_user_id, value)}
+                    />
+                    {item.user_id && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={linkBusy === item.chat_user_id}
+                        onClick={() => void unlinkUser(item.chat_user_id)}
+                      >
+                        <Trash2 className="size-4" />
+                        {t("Unlink")}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <form
+            className="grid gap-2 rounded-lg border bg-muted/10 p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void bindUser(newChatUserID, newLinkUserID);
+            }}
+          >
+            <div className="flex items-center gap-2 text-sm">
+              <Link2 className="size-4 text-muted-foreground" />
+              <span className="font-medium">{t("Link user")}</span>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                aria-label={t("Chat user ID")}
+                placeholder={t("Chat user ID")}
+                className="font-mono sm:max-w-48"
+                value={newChatUserID}
+                onChange={(e) => setNewChatUserID(e.target.value)}
+              />
+              <ApproverSelect
+                value={newLinkUserID}
+                users={approvalUsers}
+                disabled={approvalUsers.length === 0}
+                onValueChange={setNewLinkUserID}
+              />
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={!newChatUserID.trim() || !newLinkUserID || linkBusy !== null}
+              >
+                <Link2 className="size-4" />
+                {t("Link user")}
+              </Button>
+            </div>
+            <p className="text-muted-foreground text-xs">{t("Use /whoami in the chat to get the chat user ID.")}</p>
+          </form>
         </CardContent>
       </Card>
     </div>

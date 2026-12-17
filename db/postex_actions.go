@@ -557,3 +557,49 @@ AND EXISTS(SELECT 1 FROM task_asset_links l WHERE l.task_id=$1 AND l.asset_id=$3
 		taskID, companyID, assetID).Scan(&ok)
 	return ok, err
 }
+
+// TaskCoversCompany is the scope check for company-level C2 control-plane
+// objects (listeners and payloads). Those objects have no asset yet, so the
+// task only needs an operator-approved company scope plus an active task.
+func (d *DB) TaskCoversCompany(ctx context.Context, taskID, companyID int64) (bool, error) {
+	if taskID <= 0 || companyID <= 0 {
+		return false, nil
+	}
+	var ok bool
+	err := d.QueryRowContext(ctx, `
+SELECT
+    EXISTS(SELECT 1 FROM tasks t WHERE t.id=$1 AND t.deleted_at IS NULL)
+AND EXISTS(SELECT 1 FROM task_scope ts
+           WHERE ts.task_id=$1 AND ts.kind='company' AND ts.company_id=$2
+             AND ts.approved_by_operator=true)`,
+		taskID, companyID).Scan(&ok)
+	return ok, err
+}
+
+// TaskCoveredCompanies returns the operator-approved companies for a live task.
+// It is used to filter company-scoped C2 control-plane listings for an agent.
+func (d *DB) TaskCoveredCompanies(ctx context.Context, taskID int64) ([]int64, error) {
+	if taskID <= 0 {
+		return nil, nil
+	}
+	rows, err := d.QueryContext(ctx, `
+SELECT DISTINCT ts.company_id
+FROM task_scope ts
+JOIN tasks t ON t.id=ts.task_id AND t.deleted_at IS NULL
+WHERE ts.task_id=$1 AND ts.kind='company' AND ts.company_id IS NOT NULL
+  AND ts.approved_by_operator=true
+ORDER BY ts.company_id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

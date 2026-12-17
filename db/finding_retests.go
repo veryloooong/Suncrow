@@ -234,11 +234,30 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	defer tx.Rollback()
 	// Lock the finding before the retest, matching creation and cascading deletion.
 	var findingID int64
-	err = tx.QueryRow(`SELECT f.id FROM findings f WHERE f.id=(SELECT finding_id FROM finding_retests WHERE id=$1) FOR UPDATE OF f`, id).Scan(&findingID)
+	err = tx.QueryRow(`SELECT f.id FROM findings f WHERE f.id=(SELECT finding_id FROM finding_retests WHERE id=$1)`, id).Scan(&findingID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // Finding/retest already deleted.
 	}
 	if err != nil {
+		return err
+	}
+	var identityKey string
+	var dedupBypass bool
+	if err := tx.QueryRow(`SELECT COALESCE(NULLIF(dedup_key,''),COALESCE(fingerprint,'')), dedup_bypass FROM findings WHERE id=$1`, findingID).Scan(&identityKey, &dedupBypass); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if identityKey != "" && !dedupBypass {
+		if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, identityKey); err != nil {
+			return err
+		}
+	}
+	if err := tx.QueryRow(`SELECT id FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&findingID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		return err
 	}
 	var finalStatus, verdict, summary string

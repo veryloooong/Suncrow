@@ -343,7 +343,7 @@ SELECT status, COALESCE(array_to_json(cidrs)::text, '[]')
 FROM network_scopes WHERE id=$1 AND owner_scope_id=$2`, *jobScopeID, ownerScopeID).Scan(&status, &cidrsRaw)
 		if err == nil && status != "archived" {
 			cidrs := decodeJSONStringArray(cidrsRaw)
-			if ip == "" || len(cidrs) == 0 || scanIPInCIDRs(ip, cidrs) {
+			if len(cidrs) > 0 && (ip == "" || scanIPInCIDRs(ip, cidrs)) {
 				_, _ = tx.Exec(`UPDATE network_scopes SET last_seen=GREATEST(last_seen,$2), updated_at=now() WHERE id=$1`, *jobScopeID, time.Now().UTC())
 				return *jobScopeID, nil
 			}

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strings"
 )
@@ -46,7 +47,7 @@ func (s *ExplorationStore) FindingsSharingAssets(assetIDs []int64, excludeTask i
 	q := `SELECT ` + prefixedNodeCols + `, f.id, f.task_id
 	      FROM findings f
 	      JOIN exploration_nodes n ON n.id = f.node_id
-	      WHERE f.task_id <> $1 AND (` + strings.Join(ors, " OR ") + `)
+	      WHERE f.task_id <> $1 AND f.duplicate_of IS NULL AND (` + strings.Join(ors, " OR ") + `)
 	      ORDER BY f.id DESC LIMIT $` + itoa(int64(len(args)))
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -77,6 +78,30 @@ type FindingDedupMeta struct {
 	AssetIDs    []int64
 	AssetRefIDs []int64
 	Status      string
+	DuplicateOf *int64
+}
+
+// FindingByFingerprint returns the active canonical observation for an exact
+// persisted identity. This indexed lookup is the unbounded path; agent-side
+// candidate lists are only a fallback for rows whose stored identity is stale.
+func (s *ExplorationStore) FindingByFingerprint(fingerprint string) (findingID, nodeID int64, found bool, err error) {
+	if strings.TrimSpace(fingerprint) == "" {
+		return 0, 0, false, nil
+	}
+	err = s.db.QueryRow(`SELECT id, COALESCE(node_id,0) FROM findings
+WHERE fingerprint=$1 AND duplicate_of IS NULL AND dedup_bypass=FALSE
+  AND LOWER(BTRIM(COALESCE(status,'pending'))) NOT IN ('false_positive','ignored','duplicate')
+ORDER BY CASE LOWER(BTRIM(COALESCE(status,'pending')))
+           WHEN 'confirmed' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END,
+         created_at, id
+LIMIT 1`, fingerprint).Scan(&findingID, &nodeID)
+	if err == sql.ErrNoRows {
+		return 0, 0, false, nil
+	}
+	if err != nil {
+		return 0, 0, false, err
+	}
+	return findingID, nodeID, true, nil
 }
 
 // FindingDedupMetadata returns asset_ids and status keyed by finding id.
@@ -103,7 +128,7 @@ func (s *ExplorationStore) FindingDedupMetadata(findingIDs []int64) (map[int64]F
 		return out, nil
 	}
 	rows, err := s.db.Query(
-		`SELECT id, COALESCE(asset_ids, '[]'::jsonb), COALESCE(status, 'pending') FROM findings WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
+		`SELECT id, COALESCE(asset_ids, '[]'::jsonb), COALESCE(status, 'pending'), duplicate_of FROM findings WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
 		args...,
 	)
 	if err != nil {
@@ -114,12 +139,18 @@ func (s *ExplorationStore) FindingDedupMetadata(findingIDs []int64) (map[int64]F
 		var id int64
 		var rawAssets []byte
 		var status string
-		if err := rows.Scan(&id, &rawAssets, &status); err != nil {
+		var duplicateOf sql.NullInt64
+		if err := rows.Scan(&id, &rawAssets, &status, &duplicateOf); err != nil {
 			return nil, err
 		}
 		var aids []int64
 		_ = json.Unmarshal(rawAssets, &aids)
-		out[id] = FindingDedupMeta{AssetIDs: aids, Status: status}
+		m := FindingDedupMeta{AssetIDs: aids, Status: status}
+		if duplicateOf.Valid {
+			v := duplicateOf.Int64
+			m.DuplicateOf = &v
+		}
+		out[id] = m
 	}
 	if err := rows.Err(); err != nil {
 		return out, err
@@ -158,7 +189,7 @@ func (s *ExplorationStore) FindingsSharingRefs(refIDs []int64, excludeTask int64
 SELECT `+prefixedNodeCols+`, f.id, f.task_id
 FROM findings f
 JOIN exploration_nodes n ON n.id = f.node_id
-WHERE f.task_id <> $1
+WHERE f.task_id <> $1 AND f.duplicate_of IS NULL
   AND EXISTS (
       SELECT 1 FROM finding_asset_refs far
       WHERE far.finding_id = f.id

@@ -124,10 +124,11 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
-	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
-	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password (IP + session token)
-	trustedProxies []netip.Prefix // SUNCROW_TRUSTED_PROXIES; see clientIP
-	microsoftOIDC  *microsoftOIDC // nil unless Microsoft Entra ID SSO is configured
+	loginLimit     *loginLimiter    // per-IP attempt limit on POST /api/auth/login
+	accountLimit   *usernameLimiter // progressive per-username backoff on POST /api/auth/login
+	pwdLimit       *loginLimiter    // attempt limit on POST /api/auth/change-password (IP + session token)
+	trustedProxies []netip.Prefix   // SUNCROW_TRUSTED_PROXIES; see clientIP
+	microsoftOIDC  *microsoftOIDC   // nil unless Microsoft Entra ID SSO is configured
 	ssoCodesMu     sync.Mutex
 	ssoCodes       map[string]ssoExchange
 
@@ -269,7 +270,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now),
+		loginLimit: newLoginLimiter(time.Now), accountLimit: newUsernameLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now),
 		agentEnrollLimit: newLoginLimiter(time.Now), agentLinks: map[string]*agentLinkSession{},
 		agentAcks: map[string]chan link.EgressAck{}, ssoCodes: map[string]ssoExchange{}}
 	if oidc, err := microsoftOIDCFromEnv(); err != nil {
@@ -396,6 +397,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.addSingletonRole("evidence-gc", func(ctx context.Context) { s.evidenceStore().RunGC(ctx) })
 		s.addSingletonRole("access-approval-reconciler", s.runAccessApprovalReconciler)
 		s.addSingletonRole("access-artifact-gc", s.runAccessArtifactGC)
+		s.addSingletonRole("auth-session-gc", s.runSessionGC)
+		s.addSingletonRole("user-audit-retention", s.runUserAuditRetention)
 		s.addSingletonRole("c2-sync-scheduler", func(ctx context.Context) { newC2SyncScheduler(s).Run(ctx) })
 		s.addSingletonRole("c2-default-provider-bootstrap", s.runDefaultC2ProviderBootstrap)
 		s.seedPythonInterpreter() // custom script tool: detect the python interpreter at boot and store it (only when empty)
@@ -936,7 +939,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/admin/users/{id}/identities", perm.UserAdmin, s.adminLinkUserIdentity)
 	s.handle(mux, "DELETE /api/admin/users/{id}/identities/{iid}", perm.UserAdmin, s.adminUnlinkUserIdentity)
 	s.handle(mux, "GET /api/admin/audit", perm.UserAdmin, s.adminUserAudit)
+	s.handle(mux, "GET /api/admin/audit/export", perm.UserAdmin, s.adminUserAuditExport)
 	s.handle(mux, "GET /api/admin/auth-audit", perm.UserAdmin, s.adminAuthAudit)
+	s.handle(mux, "GET /api/admin/auth-audit/export", perm.UserAdmin, s.adminAuthAuditExport)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -991,6 +996,13 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.View, s.taskCoverage)
 	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.View, s.taskCoverageGraph)
 	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.View, s.taskAssetRefs)
+	s.handle(mux, "GET /api/tasks/{id}/priority-entries", perm.View, s.taskPriorityEntries)
+	s.handle(mux, "GET /api/tasks/{id}/priority-decisions", perm.View, s.taskPriorityDecisions)
+	s.handle(mux, "POST /api/tasks/{id}/priority-entries/refresh", perm.Operate, s.refreshTaskPriorityEntries)
+	s.handle(mux, "GET /api/tasks/{id}/priority-entries/{scoreID}/history", perm.View, s.taskPriorityHistory)
+	s.handle(mux, "GET /api/tasks/{id}/priority-entries/{scoreID}/business-impact", perm.View, s.taskPriorityBusinessImpact)
+	s.handle(mux, "PUT /api/tasks/{id}/priority-entries/{scoreID}/business-impact", perm.Operate, s.setTaskPriorityBusinessImpact)
+	s.handle(mux, "GET /api/tasks/{id}/priority-entries/{scoreID}/business-impact/history", perm.View, s.taskPriorityBusinessImpactHistory)
 	s.handle(mux, "POST /api/tasks/{id}/assets", perm.Operate, s.attachTaskAssets)
 	s.handle(mux, "DELETE /api/tasks/{id}/assets/{assetID}", perm.Operate, s.detachTaskAsset)
 	s.handle(mux, "GET /api/tasks/{id}/intent-assets", perm.View, s.taskIntentAssets)
@@ -1191,6 +1203,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/asset-planes/{plane}/network-scopes", perm.Operate, s.assetPlaneNetworkScopeCreate)
 	s.handle(mux, "PATCH /api/asset-planes/{plane}/network-scopes/{id}", perm.Operate, s.assetPlaneNetworkScopeUpdate)
 	s.handle(mux, "POST /api/asset-planes/{plane}/network-scopes/{id}/confirm", perm.Operate, s.assetPlaneNetworkScopeConfirm)
+	s.handle(mux, "PATCH /api/asset-planes/{plane}/network-scopes/{id}/owner", perm.Operate, s.assetPlaneNetworkScopeReassignOwner)
 	s.handle(mux, "GET /api/assets/families", perm.View, s.listAssetFamilies)
 	s.handle(mux, "GET /api/assets/family", perm.View, s.getAssetFamily)
 	s.handle(mux, "GET /api/assets/duplicates", perm.View, s.listAssetDuplicates)
@@ -1317,6 +1330,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/chat-bridges", perm.SystemAdmin, s.chatBridgeList)
 	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.SystemAdmin, s.chatBridgeSave)
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.SystemAdmin, s.chatBridgeTest)
+	s.handle(mux, "GET /api/chat-bridges/{kind}/links", perm.SystemAdmin, s.chatBridgeLinksList)
+	s.handle(mux, "PUT /api/chat-bridges/{kind}/links/{chat_user_id}", perm.SystemAdmin, s.chatBridgeLinkSet)
+	s.handle(mux, "DELETE /api/chat-bridges/{kind}/links/{chat_user_id}", perm.SystemAdmin, s.chatBridgeLinkDelete)
 	s.handle(mux, "POST /api/settings/web-search/test", perm.SystemAdmin, s.testWebSearch)
 	s.handle(mux, "GET /api/report", perm.View, s.getReport)
 	s.handle(mux, "GET /api/chat/mentions", perm.Operate, s.searchChatMentions)
@@ -1481,8 +1497,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/intercept/judge", perm.ApprovePolicy, s.interceptSetJudgeConfig)
 	s.handle(mux, "GET /api/intercept/judge/usage", perm.ApprovePolicy, s.interceptJudgeUsage) // cumulative token usage of fallback approval
 
-	// Access Plane: global switches, read-only session/action views, C2 server
-	// configuration and WebShell connection configuration.
+	// Access Plane: global switches, session/action views, C2 server
+	// configuration and control plane, and WebShell connection configuration.
 	s.handle(mux, "GET /api/access/settings", perm.SystemAdmin, s.getAccessSettings)
 	s.handle(mux, "PUT /api/access/settings", perm.SystemAdmin, s.putAccessSettings)
 	s.handle(mux, "POST /api/access/policy-epoch", perm.SystemAdmin, s.bumpAccessPolicyEpoch)
@@ -1518,7 +1534,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/webshell/connections/{id}", perm.Operate, s.revokeWebShellConnection)
 	s.handle(mux, "POST /api/webshell/connections/{id}/probe", perm.Operate, s.probeWebShellConnection)
 
-	s.handle(mux, "GET /api/c2/listeners", perm.SystemAdmin, s.listC2Listeners)
+	s.handle(mux, "GET /api/c2/listeners", perm.C2Operate, s.listC2Listeners)
 	s.handle(mux, "GET /api/c2/providers", perm.SystemAdmin, s.listC2Providers)
 	s.handle(mux, "POST /api/c2/providers", perm.SystemAdmin, s.createC2Provider)
 	s.handle(mux, "GET /api/c2/providers/{id}", perm.SystemAdmin, s.getC2Provider)
@@ -1527,6 +1543,13 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/c2/providers/{id}/enable", perm.SystemAdmin, s.enableC2Provider)
 	s.handle(mux, "POST /api/c2/providers/{id}/test", perm.SystemAdmin, s.testC2Provider)
 	s.handle(mux, "POST /api/c2/providers/{id}/sync", perm.SystemAdmin, s.syncC2Provider)
+	s.handle(mux, "POST /api/c2/providers/{id}/listeners", perm.C2Operate, s.createC2Listener)
+	s.handle(mux, "POST /api/c2/listeners/{id}/stop", perm.SystemAdmin, s.stopC2Listener)
+	s.handle(mux, "GET /api/c2/payloads", perm.C2Operate, s.listC2Payloads)
+	s.handle(mux, "POST /api/c2/providers/{id}/payloads", perm.C2Operate, s.generateC2Payload)
+	s.handle(mux, "GET /api/c2/payloads/{id}", perm.C2Operate, s.getC2Payload)
+	s.handle(mux, "DELETE /api/c2/payloads/{id}", perm.SystemAdmin, s.deleteC2Payload)
+	s.handle(mux, "GET /api/c2/payloads/{id}/download", perm.C2Operate, s.downloadC2Payload)
 
 	return mux
 }
@@ -2288,6 +2311,7 @@ func truncateReply(s string) string {
 type createTaskReq struct {
 	Name                 string   `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
 	CategoryID           *int64   `json:"category_id,omitempty"`
+	CategoryMode         string   `json:"category_mode,omitempty"` // auto | manual | none; omitted = manual when category_id is set, otherwise auto
 	Description          string   `json:"description"`
 	Goal                 string   `json:"goal"`
 	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`  // the LLM profile to run this task on; omitted/null = use the active profile
@@ -2368,6 +2392,41 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	categoryMode := strings.ToLower(strings.TrimSpace(req.CategoryMode))
+	if categoryMode == "" {
+		if req.CategoryID != nil {
+			categoryMode = "manual"
+		} else {
+			categoryMode = "auto"
+		}
+	}
+	var categoryAssignment newTaskCategoryAssignment
+	switch categoryMode {
+	case "manual":
+		if req.CategoryID == nil || *req.CategoryID <= 0 {
+			writeErr(w, http.StatusBadRequest, "category_id is required in manual category mode")
+			return
+		}
+		categoryAssignment = newTaskCategoryAssignment{
+			CategoryID: req.CategoryID,
+			Source:     db.TaskCategorySourceManual,
+		}
+	case "auto":
+		if req.CategoryID != nil {
+			writeErr(w, http.StatusBadRequest, "category_id must be omitted in auto category mode")
+			return
+		}
+		categoryAssignment = s.autoTaskCategory(req.Name, req.Description, req.Goal)
+	case "none":
+		if req.CategoryID != nil {
+			writeErr(w, http.StatusBadRequest, "category_id must be omitted in none category mode")
+			return
+		}
+		categoryAssignment = newTaskCategoryAssignment{Source: db.TaskCategorySourceUncategorized}
+	default:
+		writeErr(w, http.StatusBadRequest, "category_mode must be auto, manual, or none")
+		return
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2378,7 +2437,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		createdBy = &id
 	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
-		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
+		Name: strings.TrimSpace(req.Name), CategoryID: categoryAssignment.CategoryID,
+		CategorySource: categoryAssignment.Source, CategoryConfidence: categoryAssignment.Confidence,
+		CategoryReason: categoryAssignment.Reason, CategoryClassifierVersion: categoryAssignment.ClassifierVersion,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled: req.CoverageEnabled,
@@ -4116,8 +4177,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if !s.requireStreamAccess(w, tok, perm.SystemAdmin) {
 		return
 	}
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
@@ -4135,7 +4195,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	lines, cursor := logSink.recent(since, 1000)
 	for _, l := range lines {
-		if !s.sessionOK(tok) {
+		if !s.streamAllowed(tok, perm.SystemAdmin) {
 			return
 		}
 		send(l)
@@ -4153,7 +4213,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case l, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.streamAllowed(tok, perm.SystemAdmin) {
 				return
 			}
 			if l.Seq <= since {
@@ -4162,7 +4222,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			since = l.Seq
 			send(l)
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.streamAllowed(tok, perm.SystemAdmin) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -4173,8 +4233,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if !s.requireStreamAccess(w, tok, perm.View) {
 		return
 	}
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
@@ -4237,7 +4296,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, a := range items {
-			if !s.sessionOK(tok) {
+			if !s.streamAllowed(tok, perm.View) {
 				return
 			}
 			sendSSE(a)
@@ -4259,7 +4318,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case a, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !s.streamAllowed(tok, perm.View) {
 				return
 			}
 			if a.ID <= since {
@@ -4271,7 +4330,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			since = a.ID
 			sendSSE(a)
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.streamAllowed(tok, perm.View) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

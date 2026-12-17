@@ -822,6 +822,29 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 
 	// Delete the findings-table row before deleting the finding node (otherwise a
 	// node_id=NULL orphan is left behind).
+	findingRows, err := tx.Query(`SELECT id FROM findings WHERE node_id=ANY($1::bigint[]) ORDER BY id`, formatBigintArray(findingIDs))
+	if err != nil {
+		return out, err
+	}
+	var findingRecordIDs []int64
+	for findingRows.Next() {
+		var findingID int64
+		if err := findingRows.Scan(&findingID); err != nil {
+			findingRows.Close()
+			return out, err
+		}
+		findingRecordIDs = append(findingRecordIDs, findingID)
+	}
+	if err := findingRows.Err(); err != nil {
+		findingRows.Close()
+		return out, err
+	}
+	if err := findingRows.Close(); err != nil {
+		return out, err
+	}
+	if err := rehomeFindingDedupRootsTx(context.Background(), tx, findingRecordIDs); err != nil {
+		return out, err
+	}
 	for _, fid := range findingIDs {
 		if _, err := tx.Exec(`DELETE FROM findings WHERE node_id=$1`, fid); err != nil {
 			return out, err

@@ -207,7 +207,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "Asset Refs"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "Asset Refs", "Duplicate Of"})
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
@@ -222,10 +222,18 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
 			csvCell(findingAssetRefLabels(f.AssetRefs)),
+			findingDuplicateOf(f),
 		})
 	}
 	w.Flush()
 	return buf.Bytes()
+}
+
+func findingDuplicateOf(f *db.DBFinding) string {
+	if f.DuplicateOf == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d", *f.DuplicateOf)
 }
 
 func findingAssetRefLabels(refs []db.AssetRefSummary) string {

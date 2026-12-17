@@ -622,40 +622,11 @@ func (s *Server) adminUserAudit(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	q := r.URL.Query()
-	limit := atoiDefault(q.Get("limit"), 100)
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	filter := db.UserAuditFilter{
-		Action: strings.TrimSpace(q.Get("action")),
-		Actor:  strings.TrimSpace(q.Get("actor")),
-		Target: strings.TrimSpace(q.Get("target")),
-		Query:  strings.TrimSpace(q.Get("query")),
-		Limit:  limit,
-	}
-	switch q.Get("scope") {
-	case "", "all":
-	case "user":
-		filter.UserOnly = true
-	case "auth":
-		filter.AuthOnly = true
-	default:
-		writeErr(w, 400, "bad audit scope")
+	filter, limit, err := parseUserAuditFilter(r, 100)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
-	if raw := q.Get("before"); raw != "" {
-		t, err := parseAuditTime(raw)
-		if err != nil {
-			writeErr(w, 400, "bad before timestamp")
-			return
-		}
-		filter.Before = t
-	}
-	filter.BeforeID, _ = strconv.ParseInt(q.Get("cursor"), 10, 64)
 	events, err := pg.ListUserAudit(filter)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
@@ -678,51 +649,11 @@ func (s *Server) adminAuthAudit(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	q := r.URL.Query()
-	limit := atoiDefault(q.Get("limit"), 50)
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	filter := db.UserAuditFilter{
-		Query:      strings.TrimSpace(q.Get("query")),
-		RemoteAddr: strings.TrimSpace(q.Get("ip")),
-		AuthOnly:   true,
-		Limit:      limit,
-	}
-	switch q.Get("result") {
-	case "", "all":
-	case "success":
-		filter.Action = "auth.login"
-	case "failure":
-		filter.Action = "auth.login_failed"
-	case "logout":
-		filter.Action = "auth.logout"
-	case "password":
-		filter.Action = "auth.password_change"
-	default:
-		writeErr(w, 400, "bad result filter")
+	filter, limit, err := parseAuthAuditFilter(r, 50)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
-	if raw := q.Get("since"); raw != "" {
-		t, err := parseAuditTime(raw)
-		if err != nil {
-			writeErr(w, 400, "bad since timestamp")
-			return
-		}
-		filter.Since = t
-	}
-	if raw := q.Get("before"); raw != "" {
-		t, err := parseAuditTime(raw)
-		if err != nil {
-			writeErr(w, 400, "bad before timestamp")
-			return
-		}
-		filter.Before = t
-	}
-	filter.BeforeID, _ = strconv.ParseInt(q.Get("cursor"), 10, 64)
 
 	events, err := pg.ListUserAudit(filter)
 	if err != nil {

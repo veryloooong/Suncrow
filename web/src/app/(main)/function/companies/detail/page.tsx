@@ -403,6 +403,7 @@ export default function CompanyDetailPage() {
           onOpenChange={setSourcesManagerOpen}
           plane={plane}
           ownerScope={`company:${company.id}`}
+          ownerLabel={company.name}
           companies={[]}
           onChanged={() => void load()}
         />

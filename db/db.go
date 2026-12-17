@@ -236,6 +236,10 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		sqlDB.Close()
 		return nil, err
 	}
+	if err := d.repairFindingDedup(context.Background()); err != nil {
+		sqlDB.Close()
+		return nil, fmt.Errorf("repair finding dedup identities: %w", err)
+	}
 	return d, nil
 }
 
@@ -290,6 +294,9 @@ var builtinAgents = []builtinAgent{
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).
 func (d *DB) seedBuiltins() error {
+	if err := d.seedDefaultTaskCategories(); err != nil {
+		return fmt.Errorf("seed task categories: %w", err)
+	}
 	for _, a := range builtinAgents {
 		var agentID int64
 		err := d.QueryRow(`

@@ -227,7 +227,8 @@ WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<
 		return nil, err
 	}
 	byClass := map[string]int{}
-	frows, err := s.db.Query(`SELECT lower(btrim(vulnclass)), COUNT(*) FROM findings WHERE task_id=$1 AND btrim(vulnclass)<>'' GROUP BY 1`, taskID)
+	frows, err := s.db.Query(`SELECT lower(btrim(vulnclass)), COUNT(*) FROM findings
+WHERE task_id=$1 AND duplicate_of IS NULL AND btrim(vulnclass)<>'' GROUP BY 1`, taskID)
 	if err != nil {
 		return nil, err
 	}

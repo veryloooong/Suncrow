@@ -35,7 +35,11 @@ const STORAGE_KEY = "suncrow.locale";
 
 const DICTIONARIES: Record<Locale, Record<string, string>> = {
   tr: tr as Record<string, string>,
-  en: {},
+  en: {
+    "Access menu": "Access",
+    "Proxy menu": "Proxy",
+    "Runtime menu": "Runtime",
+  },
   fr: fr as Record<string, string>,
   "pt-BR": ptBR as Record<string, string>,
   "zh-CN": zhCN as Record<string, string>,

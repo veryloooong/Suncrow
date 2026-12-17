@@ -358,7 +358,7 @@ func TestFindingsCSVNeutralizesFormulas(t *testing.T) {
 	if strings.HasPrefix(row[3], "'") {
 		t.Errorf("plain severity %q should not be prefixed", row[3])
 	}
-	if len(records[0]) != 12 || records[0][11] != "Asset Refs" {
+	if len(records[0]) != 13 || records[0][11] != "Asset Refs" || records[0][12] != "Duplicate Of" {
 		t.Fatalf("CSV header = %#v", records[0])
 	}
 	if row[11] != "intranet/host:dc01.lab.test; cloud/app_sp:app-1" {

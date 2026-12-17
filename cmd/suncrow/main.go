@@ -506,7 +506,7 @@ func runExportEgressGuardScope(tasksCSV string, out io.Writer) int {
 }
 
 // runRotateSecrets atomically re-encrypts database secrets from oldPath to
-// newPath and increments auth.password_version to invalidate active sessions.
+// newPath and revokes active user sessions.
 func runRotateSecrets(oldPath, newPath string) int {
 	if strings.TrimSpace(oldPath) == "" || strings.TrimSpace(newPath) == "" {
 		slog.Error("[rotate-secrets] both -rotate-old-secret-file and -rotate-new-secret-file are required")
@@ -546,12 +546,12 @@ func runRotateSecrets(oldPath, newPath string) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	rotated, pwdVer, err := pg.RotateSecretKey(ctx, oldKey, newKey, true)
+	rotated, revokedSessions, err := pg.RotateSecretKey(ctx, oldKey, newKey, true)
 	if err != nil {
 		slog.Error("[rotate-secrets] database secret rotation failed", "err", err)
 		return 1
 	}
-	slog.Info("[rotate-secrets] completed", "rotated_values", rotated, "auth_password_version", pwdVer)
+	slog.Info("[rotate-secrets] completed", "rotated_values", rotated, "revoked_sessions", revokedSessions)
 	return 0
 }
 

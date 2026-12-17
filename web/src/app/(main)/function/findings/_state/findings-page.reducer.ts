@@ -227,8 +227,11 @@ export type FindingsPageAction =
   | { type: "rowCollapsed" }
   | { type: "editChanged"; edit: FindingEditUpdate }
   | { type: "reportLoadStarted"; key: string }
-  | { type: "reportLoaded"; key: string; text: string }
-  | { type: "reportLoadFailed"; key: string };
+  | { type: "reportLoaded"; key: string; text: string; textZh?: string; stale?: boolean }
+  | { type: "reportLoadFailed"; key: string }
+  | { type: "reportZhStarted"; key: string }
+  | { type: "reportZhLoaded"; key: string; textZh: string }
+  | { type: "reportZhFailed"; key: string; error: string };
 
 export function createInitialFindingsPageState(): FindingsPageState {
   return {
@@ -474,8 +477,34 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
     case "reportLoadStarted":
       return withReport(state, action.key, { status: "loading", text: "" });
     case "reportLoaded":
-      return withReport(state, action.key, { status: "done", text: action.text });
+      return withReport(state, action.key, {
+        status: "done",
+        text: action.text,
+        textZh: action.textZh ?? "",
+        zhStatus: action.textZh?.trim() ? undefined : "idle",
+        stale: action.stale,
+      });
     case "reportLoadFailed":
       return withReport(state, action.key, { status: "error", text: "" });
+    case "reportZhStarted": {
+      const report = state.reports[action.key];
+      if (report?.status !== "done") return state;
+      return withReport(state, action.key, { ...report, zhStatus: "loading", zhError: "" });
+    }
+    case "reportZhLoaded": {
+      const report = state.reports[action.key];
+      if (!report) return state;
+      return withReport(state, action.key, {
+        ...report,
+        textZh: action.textZh,
+        zhStatus: undefined,
+        zhError: "",
+      });
+    }
+    case "reportZhFailed": {
+      const report = state.reports[action.key];
+      if (!report) return state;
+      return withReport(state, action.key, { ...report, zhStatus: "error", zhError: action.error });
+    }
   }
 }

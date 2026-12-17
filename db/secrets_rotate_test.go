@@ -73,15 +73,37 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 	}
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM asset_source_configs WHERE source='fofa'`) })
 
-	rotated, newVer, err := d.RotateSecretKey(context.Background(), keyA, keyB, true)
+	// A live session must be revoked by the rotation. auth.password_version is
+	// no longer part of session validity.
+	user, err := d.CreateUser(NewUser{Username: fmt.Sprintf("rotate-user-%d", time.Now().UnixNano()), Role: UserRoleOperator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM users WHERE id=$1`, user.ID) })
+	sessionID := fmt.Sprintf("rotate-session-%d", time.Now().UnixNano())
+	if _, err := d.CreateSession(sessionID, user.ID, time.Now().Add(time.Hour), "test", "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSetting("auth.password_version", "7"); err != nil {
+		t.Fatal(err)
+	}
+
+	rotated, revokedSessions, err := d.RotateSecretKey(context.Background(), keyA, keyB, true)
 	if err != nil {
 		t.Fatalf("RotateSecretKey: %v", err)
 	}
 	if rotated < 2 {
 		t.Fatalf("rotated=%d, want >= 2", rotated)
 	}
-	if newVer < 1 {
-		t.Fatalf("newPwdVersion=%d, want >= 1", newVer)
+	if revokedSessions < 1 {
+		t.Fatalf("revokedSessions=%d, want >= 1", revokedSessions)
+	}
+	var revoked bool
+	if err := d.QueryRow(`SELECT revoked_at IS NOT NULL FROM user_sessions WHERE id=$1`, sessionID).Scan(&revoked); err != nil || !revoked {
+		t.Fatalf("session after rotation: revoked=%v err=%v", revoked, err)
+	}
+	if legacyVersion, ok, err := d.GetSetting("auth.password_version"); err != nil || !ok || legacyVersion != "7" {
+		t.Fatalf("legacy auth.password_version changed during rotation: %q ok=%v err=%v", legacyVersion, ok, err)
 	}
 
 	// Old key A must now fail InitSecrets check.

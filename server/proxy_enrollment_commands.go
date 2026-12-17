@@ -26,17 +26,28 @@ type proxyEnrollmentCommandInput struct {
 }
 
 type proxyEnrollmentCommands struct {
-	OneClickLinux     string
-	OneClickWindows   string
-	InstallLinux      string
-	InstallWindows    string
-	DownloadLinux     string
-	SetupLinux        string
-	DownloadWindows   string
-	SetupWindows      string
-	BinaryPathLinux   string
-	BinaryPathWindows string
+	OneClickLinux         string
+	OneClickWindows       string
+	InstallLinux          string
+	InstallWindows        string
+	DownloadLinux         string
+	SetupLinux            string
+	DownloadWindows       string
+	SetupWindows          string
+	BinaryPathLinux       string
+	BinaryPathWindows     string
+	DirectDownloadLinux   string
+	DirectRunLinux        string
+	DirectDownloadWindows string
+	DirectRunWindows      string
+	DirectBinaryLinux     string
+	DirectBinaryWindows   string
 }
+
+const (
+	directAgentDataDirLinux   = "./suncrow-agent"
+	directAgentDataDirWindows = `.\suncrow-agent`
+)
 
 func enrollmentBinaryPaths(channel string) (linux, windows string) {
 	name := "suncrow-runner"
@@ -48,6 +59,7 @@ func enrollmentBinaryPaths(channel string) (linux, windows string) {
 
 func buildProxyEnrollmentCommands(in proxyEnrollmentCommandInput) proxyEnrollmentCommands {
 	linuxBin, windowsBin := enrollmentBinaryPaths(in.Channel)
+	directLinuxBin, directWindowsBin := enrollmentBinaryNames(in.Channel)
 	linuxDownload := strings.TrimSpace(in.DownloadBaseURL) != "" &&
 		(strings.TrimSpace(in.LinuxChecksums["amd64"]) != "" || strings.TrimSpace(in.LinuxChecksums["arm64"]) != "")
 	windowsDownload := strings.TrimSpace(in.DownloadBaseURL) != "" && strings.TrimSpace(in.WindowsChecksum) != ""
@@ -62,17 +74,55 @@ func buildProxyEnrollmentCommands(in proxyEnrollmentCommandInput) proxyEnrollmen
 	))
 
 	return proxyEnrollmentCommands{
-		OneClickLinux:     linuxOneClick,
-		OneClickWindows:   windowsOneClickScript(in, windowsBin, windowsDownload),
-		InstallLinux:      installerShortCommand(in.DownloadBaseURL, "linux", in.Token),
-		InstallWindows:    installerShortCommand(in.DownloadBaseURL, "windows", in.Token),
-		DownloadLinux:     linuxDownloadStep,
-		SetupLinux:        linuxSetupStep,
-		DownloadWindows:   windowsDownloadScript(in, windowsBin, windowsDownload),
-		SetupWindows:      windowsSetupScript(in, windowsBin),
-		BinaryPathLinux:   linuxBin,
-		BinaryPathWindows: windowsBin,
+		OneClickLinux:         linuxOneClick,
+		OneClickWindows:       windowsOneClickScript(in, windowsBin, windowsDownload),
+		InstallLinux:          installerShortCommand(in.DownloadBaseURL, "linux", in.Token),
+		InstallWindows:        installerShortCommand(in.DownloadBaseURL, "windows", in.Token),
+		DownloadLinux:         linuxDownloadStep,
+		SetupLinux:            linuxSetupStep,
+		DownloadWindows:       windowsDownloadScript(in, windowsBin, windowsDownload),
+		SetupWindows:          windowsSetupScript(in, windowsBin),
+		BinaryPathLinux:       linuxBin,
+		BinaryPathWindows:     windowsBin,
+		DirectDownloadLinux:   linuxDirectDownloadCommand(in, directLinuxBin, linuxDownload),
+		DirectRunLinux:        linuxDirectRunCommand(in, directLinuxBin),
+		DirectDownloadWindows: windowsDirectDownloadCommand(in, directWindowsBin, windowsDownload),
+		DirectRunWindows:      windowsDirectRunCommand(in, directWindowsBin),
+		DirectBinaryLinux:     directLinuxBin,
+		DirectBinaryWindows:   directWindowsBin,
 	}
+}
+
+func linuxDirectDownloadCommand(in proxyEnrollmentCommandInput, bin string, download bool) string {
+	if !download {
+		return ""
+	}
+	parts := []string{
+		`BASE=` + shellQuote(strings.TrimRight(in.DownloadBaseURL, "/")),
+		`TOKEN=` + shellQuote(in.Token),
+		`case "$(uname -m)" in aarch64|arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac`,
+		`curl -fsSL "$BASE/api/proxy/agent/` + in.Channel + `/linux/$ARCH?token=$TOKEN" -o ` + shellQuote(bin),
+	}
+	return strings.Join(parts, "; ")
+}
+
+func linuxDirectRunCommand(in proxyEnrollmentCommandInput, bin string) string {
+	return "chmod +x " + shellQuote(bin) + " && " + shellQuote(bin) + " enroll " +
+		linuxEnrollArgsWithDataDir(in, directAgentDataDirLinux)
+}
+
+func windowsDirectDownloadCommand(in proxyEnrollmentCommandInput, bin string, download bool) string {
+	if !download {
+		return ""
+	}
+	url := strings.TrimRight(in.DownloadBaseURL, "/") +
+		"/api/proxy/agent/" + in.Channel + "/windows/amd64?token=" + in.Token
+	return "Invoke-WebRequest -UseBasicParsing -Uri " + powershellQuote(url) +
+		" -OutFile " + powershellQuote(bin)
+}
+
+func windowsDirectRunCommand(in proxyEnrollmentCommandInput, bin string) string {
+	return bin + " enroll " + windowsEnrollArgsWithDataDir(in, directAgentDataDirWindows)
 }
 
 func installerShortCommand(downloadBaseURL, goos, token string) string {
@@ -102,9 +152,13 @@ func shellSubshell(lines []string) string {
 }
 
 func linuxEnrollArgs(in proxyEnrollmentCommandInput) string {
+	return linuxEnrollArgsWithDataDir(in, in.DataDirLinux)
+}
+
+func linuxEnrollArgsWithDataDir(in proxyEnrollmentCommandInput, dataDir string) string {
 	args := fmt.Sprintf("--panel %s --token %s --ca-fingerprint %s --data-dir %s --execution-mode %s --build-channel %s",
 		shellQuote(in.PanelURL), shellQuote(in.Token), shellQuote(in.CAFingerprint),
-		shellQuote(in.DataDirLinux), shellQuote(in.Mode), shellQuote(in.Channel))
+		shellQuote(dataDir), shellQuote(in.Mode), shellQuote(in.Channel))
 	if in.WorkerMode {
 		args += " --egress-listen 0.0.0.0:0"
 	}
@@ -186,9 +240,13 @@ func linuxConfigureLines(in proxyEnrollmentCommandInput, bin string) []string {
 }
 
 func windowsEnrollArgs(in proxyEnrollmentCommandInput) string {
+	return windowsEnrollArgsWithDataDir(in, in.DataDirWindows)
+}
+
+func windowsEnrollArgsWithDataDir(in proxyEnrollmentCommandInput, dataDir string) string {
 	args := fmt.Sprintf("--panel %s --token %s --ca-fingerprint %s --data-dir %s --execution-mode %s --build-channel %s",
 		windowsQuote(in.PanelURL), windowsQuote(in.Token), windowsQuote(in.CAFingerprint),
-		windowsQuote(in.DataDirWindows), windowsQuote(in.Mode), windowsQuote(in.Channel))
+		windowsQuote(dataDir), windowsQuote(in.Mode), windowsQuote(in.Channel))
 	if in.WorkerMode {
 		args += " --egress-listen 0.0.0.0:0"
 	}

@@ -8,196 +8,204 @@
 <h1 align="center">Suncrow</h1>
 
 <p align="center">
-  <strong>Autonomous offensive security that keeps its receipts.</strong>
+  <strong>Evidence-backed autonomous pentesting, from external surface to intranet and cloud.</strong>
 </p>
 
 <p align="center">
-  Self-hosted attack-surface intelligence and AI-driven penetration testing.<br>
-  A planner explores, workers run real tools, and every finding stays bound to the assets,
-  requests and responses that prove it.
+  Self-hosted attack-surface intelligence, AI-driven testing, a native scan plane, guarded access
+  operations and a traceable evidence chain in one operator console.
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0--dev-06b6d4?style=flat-square">
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-0284c7?style=flat-square"></a>
   <a href="https://github.com/LCUstiEcho/Suncrow/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/LCUstiEcho/Suncrow/ci.yml?branch=main&style=flat-square"></a>
-  <img alt="Go 1.26.11" src="https://img.shields.io/badge/Go-1.26.11-00ADD8?style=flat-square&logo=go&logoColor=white">
+  <img alt="Status: active development" src="https://img.shields.io/badge/status-active%20development-06b6d4?style=flat-square">
+  <img alt="Go 1.26.12" src="https://img.shields.io/badge/Go-1.26.12-00ADD8?style=flat-square&logo=go&logoColor=white">
   <img alt="PostgreSQL 16" src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white">
-  <img alt="Status: early development" src="https://img.shields.io/badge/status-early%20development-f59e0b?style=flat-square">
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#product-tour">Product tour</a> ·
+  <a href="#why-suncrow">Why Suncrow</a> ·
+  <a href="#highlights">Highlights</a> ·
+  <a href="#product-map">Product map</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#themes">Themes</a> ·
-  <a href="#operations">Operations</a> ·
-  <a href="#security">Security</a>
+  <a href="#contribute">Contribute</a> ·
+  <a href="docs/README.md">Docs</a>
 </p>
 
 <p align="center">
   <a href="README.md"><strong>English</strong></a> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-![Suncrow overview](screenshots/overview.png)
+![Suncrow operator overview](screenshots/v2/overview.png)
 
-Suncrow is an independent, open-source platform for authorized security testing. It combines an
-AI planner/worker runtime, a PostgreSQL-backed asset and findings model, a Docker execution
-boundary, a distributed scan plane and one operator console.
+Suncrow is an independently maintained, open-source platform for authorized security testing. It
+keeps the whole engagement loop in one place: map the attack surface, decide what to test, run
+pinned tools under explicit guardrails, keep raw request/response evidence, review findings, and
+manage access actions through the same scope, approval and audit model.
 
-> **Status: early development.** The tree already implements the agent runtime, evidence workflow,
-> unified assets, the native scan plane, external asset sources, screenshots/enrichment and one-click
-> install/update/reinstall flows. With `SUNCROW_CONTROL_PLANE_HA=1`, background roles coordinate
-> through a PostgreSQL leader lock, so a second panel can stand by without duplicating schedulers;
-> active-active task runtime and a few long-tail integrations remain roadmap work. This README
-> describes what is in the tree, not a promise that every adjacent idea is finished.
+> [!NOTE]
+> Suncrow is under active development. The AI runtime, external asset workflow, native scan plane,
+> Access plane, proxy/remote-agent stack and console are implemented on `main`. Intranet/cloud
+> source coverage, active-active task execution and some long-tail integrations remain active
+> work. Design baselines and roadmaps are labeled separately in the
+> [documentation index](docs/README.md).
+
+## The name
+
+**Suncrow** joins *sun* and *crow*, inspired by 金乌, the solar crow of Chinese myth. The sun stands
+for clarity and proof; the crow stands for watchful, adaptive operators working as a flock. The
+mark carries the same idea: four birds circling one solar core.
 
 ## Why Suncrow
 
-- **Evidence over guesses.** A finding is not a log line. It is tied to captured traffic,
-  responses, commands and the exact assets that produced it.
-- **One source of truth.** Tasks, assets, observations, findings, scan results and review state
-  converge in PostgreSQL instead of being scattered across tools and spreadsheets.
-- **Autonomy with brakes.** Scope checks, approval gates, budgets, kill switches, sandbox
-  isolation and egress policy stay in front of autonomous actions.
-- **Assets with provenance.** Every record can say where it came from — manual entry, agent,
-  native scan, FOFA, ScopeSentry or import — and how it relates to the rest of the estate.
-- **One product surface.** Console, API, authentication, scan controller and execution runtime
-  share the same identity and configuration model.
+1. **Evidence first, not screenshot theatre.** Every finding can stay bound to the assets, requests,
+   responses, traffic captures and command output that produced it, with retest history and
+   bilingual detailed reports.
+2. **Three asset planes, one attribution model.** External, intranet and cloud assets are separate
+   observation planes, linked through unified references and `owner_scope` instead of being forced
+   into one flat table.
+3. **A scan plane operators can actually run.** Jobs, schedules, versioned workflows, local and
+   remote nodes, pinned engines, content packages, page monitors and field-level diffs share one
+   durable execution model.
+4. **Access actions live under the same guardrails.** WebShell and Sliver C2 actions use scope
+   checks, risk levels, asynchronous approvals, an append-only action ledger, artifacts, redaction
+   and audit history instead of bypassing the platform.
+5. **Isolation and network control are part of the architecture.** Required Docker sandboxing,
+   per-task internal networks from a dedicated IP pool, scope-aware egress, mTLS remote agents,
+   TaskFS, reservations and live scope updates are not optional add-ons.
+6. **Extensible without forking.** Anthropic/OpenAI-compatible provider pools, custom agents,
+   skills and tools, both MCP client and read-only MCP server, signed declarative collector plugins,
+   and durable asset-ingest hooks share the same control plane.
+7. **Built for daily operations.** Entra ID OIDC SSO, role-based read-only viewers, per-user audit,
+   approval records, risk calendar, backups and active-passive control-plane coordination sit next
+   to 11 light/dark themes and six interface languages.
+
+<a id="highlights"></a>
+
+## Engineering highlights
+
+Suncrow is independently evolved from the ARTEX baseline recorded in [`NOTICE`](NOTICE) and
+[`docs/UPSTREAM.md`](docs/UPSTREAM.md). It is not a rebrand or theme swap: the product model,
+storage, execution paths, integrations and console are developed in this tree.
+
+| Area | Shipped in current `main` |
+| --- | --- |
+| **Product and UX** | Suncrow identity, logo and favicons; 11 theme presets with light/dark token sets; six locales; reorganized navigation, responsive tables, dialogs, filters and asset export workflows. |
+| **Asset intelligence** | External / intranet / cloud resource planes with unified references and ownership; external six-type inventory; AD, Entra ID and internal-scan source contracts; FOFA, Hunter, App Store, ICP, ScopeSentry, traffic and agent sources; DNS/HTTP/TLS/RDAP/ASN enrichment; favicon and company-logo handling; families, quality review, health reports, CSV/JSON/XLSX exports; CISA KEV / NVD / EPSS risk calendar. |
+| **Scan plane** | 13 digest-pinned engines and 25 built-in workflows; on-demand and scheduled jobs; local/remote nodes with heartbeats, drain/maintenance/revocation and upgrades; content library, signed content sources and release quality gates; web fingerprints, page monitors, field-level diffs, candidate dedup and reproducible benchmarks. |
+| **Access plane** | WebShell connections and workspace; Sliver server plus adapter as isolated containers; provider, listener, payload, session and task views; asynchronous post-exploitation action ledger, approval bridge, artifacts, secret redaction and audit; AI access tools constrained by task scope and initiator permissions. |
+| **Remote execution and proxy** | Docker runner, per-task worker and egress proxy; dedicated task subnet pool and cleanup; internal proxy agents with one-click enrollment; mTLS link; execution preflight, TaskFS, egress reservations, live scope updates, reachability probes and multi-hop pivot chains; Go 1.20 tunnel-only agent for Windows Server 2008 R2/2012 R2. |
+| **AI and integrations** | Provider catalog, profiles, credential pools, health checks, quota-aware failover and retry policy; custom agents, skills and tools; MCP client plus a read-only MCP server with 11 asset/scan/finding tools; inbound chat bridges; human side-question workflow; ATT&CK, CWE and WSTG knowledge bases; declarative collector plugins with signed registries and revocation. |
+| **Governance and operations** | Microsoft Entra ID OIDC SSO, local break-glass login, viewer role, per-user session and audit views; AES-256-GCM secret columns; target gate and pinned dialing; approval records; task archive/restore; active-passive control-plane leader lock; one-click install, update, reinstall, backup and GeoIP flows. |
+
+## Product map
+
+The console is organized around operator work, not backend packages.
+
+| Navigation group | What is inside |
+| --- | --- |
+| **Functions** | Overview, Chat, Tasks, and Findings with evidence and reports. |
+| **Assets** | Risk calendar, external/intranet/cloud assets, asset families, and companies with authorization scopes. |
+| **Scan** | On-demand jobs, scheduled jobs, scan nodes, config & monitoring (content library, page monitors, collector plugins, ingest hooks), and workflows. |
+| **Access** | Access plane overview, WebShell workspace and C2 server/session control. |
+| **Proxy** | Proxy nodes (enrollment, execution/egress roles, reachability) and network coverage. |
+| **Runtime** | Workspace, traffic capture, tool execution, LLM recording and browser. |
+| **System** | Models, agents, MCP, skills, tools, interception, message center, approval records, users, system logs and settings. |
 
 ## Product tour
 
-The console is organized around the work an operator actually does: understand exposure, decide
-what to test, run it safely, review the proof and keep the asset picture current.
-
-### Command center
-
-The overview brings risk, scan-plane health, host resources, asset coverage and token usage into
-one screen. It is a working dashboard, not a marketing landing page: every card links to the
-record behind it.
-
-### Assets that stay attributable
-
-The asset inventory unifies recon, scans, FOFA and agent-reported data. The overview tab shows
-coverage, source mix and collection health. The family view groups root domains, subdomains,
-services, endpoints and related IPs, then exposes the source mix and a detail drawer for each
-family.
+The screenshots below use synthetic demo data. Full-size light/dark comparisons for every theme
+are included in the [theme gallery](#themes).
 
 <p align="center">
-  <img src="screenshots/assets-overview.png" alt="Asset overview" width="49%">
-  <img src="screenshots/assets-families.png" alt="Asset families" width="49%">
+  <img src="screenshots/v2/assets-overview.png" alt="Asset overview" width="49%">
+  <img src="screenshots/v2/assets-families.png" alt="Asset families" width="49%">
+</p>
+
+![Asset family detail](screenshots/v2/asset-family-detail.png)
+
+<details>
+<summary><strong>Scan plane screenshots</strong></summary>
+<br>
+
+<p align="center">
+  <img src="screenshots/v2/scan-jobs.png" alt="Scan jobs" width="49%">
+  <img src="screenshots/v2/scan-nodes.png" alt="Scan nodes" width="49%">
 </p>
 
 <p align="center">
-  <img src="screenshots/asset-family-detail.png" alt="Asset family detail" width="72%">
-</p>
-
-Enrichment is automatic by default and now keeps structured detail instead of only summary fields:
-DNS A/AAAA/CNAME/NS/MX/TXT/SOA/SRV/CAA records with TTL, X.509 certificates, the latest HTTP
-headers, redirect chain, security headers and TLS state, port-level service banners with
-product/version/CPE, and ASN/organization attribution from Team Cymru's DNS interface. The asset
-drawer exposes it in a Collection tab, while the agent's `get_asset_context` tool returns the same
-structured context together with provenance and a gaps list. Missing values are shown as gaps with
-retry state, not hidden behind a dash. Historical assets that only have the old summary fields can be
-queued from the asset overview with a bounded, 7-day-cooled-down backfill.
-Domain assets also get RDAP/WHOIS registration facts (registrar, status, registration/expiry
-events and nameservers), so the Agent sees ownership context and not only DNS records.
-Root domains also discover historical subdomains and addresses through Cert Spotter certificate
-transparency and HackerTarget passive DNS. Results carry separate `ct` / `passive_dns` provenance,
-never send traffic to the target, and do not turn an index retrieval time into a fresh observation.
-
-### A scan plane you can operate
-
-Scan jobs are first-class records with stages, work items, observations, candidates and artifacts.
-Workflows are versioned Stage/Step definitions, not shell scripts pasted into a text box. Schedules
-create one-shot jobs at the cadence you choose, and local/remote nodes pull work with short-lived,
-single-use registration tokens.
-
-Nodes report CPU, memory, disk and NIC telemetry. Remote build drift is surfaced with a pinned-digest
-upgrade flow, offline and resource-pressure alerts use the existing notification channels, and leasing
-uses effective capacity so a saturated node idles instead of taking work it cannot finish.
-
-<p align="center">
-  <img src="screenshots/scan-jobs.png" alt="Scan jobs" width="49%">
-  <img src="screenshots/scan-nodes.png" alt="Scan nodes" width="49%">
+  <img src="screenshots/v2/scan-workflows.png" alt="Scan workflows" width="49%">
+  <img src="screenshots/v2/scan-schedules.png" alt="Scan schedules" width="49%">
 </p>
 
 <p align="center">
-  <img src="screenshots/scan-workflows.png" alt="Scan workflows" width="49%">
-  <img src="screenshots/scan-schedules.png" alt="Scan schedules" width="49%">
+  <img src="screenshots/v2/scan-fingerprints.png" alt="Web fingerprints" width="49%">
+  <img src="screenshots/v2/scan-page-monitors.png" alt="Page monitors" width="49%">
 </p>
 
-The scan plane also includes web fingerprint rules and page-content monitors, so new product
-signatures and visible page changes become operator-visible signals instead of silent drift.
+</details>
+
+<details>
+<summary><strong>Findings, operations and asset sources</strong></summary>
+<br>
+
+![Findings](screenshots/v2/findings.png)
 
 <p align="center">
-  <img src="screenshots/scan-fingerprints.png" alt="Web fingerprints" width="49%">
-  <img src="screenshots/scan-page-monitors.png" alt="Page monitors" width="49%">
+  <img src="screenshots/v2/tasks.png" alt="Tasks" width="49%">
+  <img src="screenshots/v2/companies.png" alt="Companies" width="49%">
 </p>
-
-### Risk calendar
-
-The scan group includes a risk calendar that merges external vulnerability intel with internal
-findings by day. A background sync (every six hours) pulls the CISA KEV catalog, recent NVD CVEs
-and EPSS scores, then matches CPE/product fingerprints against the asset inventory. Matches are
-advisory: the calendar points to the CVE for verification and never claims exploitation. The page
-shows daily intel counts, affected assets, new KEV entries and upcoming KEV remediation deadlines;
-the overview carries a seven-day summary. Operators can trigger a manual sync from the calendar.
-
-### Findings with the proof attached
-
-Findings carry severity, status, report state, verification state, retest history and the asset
-graph that anchors them. Traffic evidence can be opened next to the finding; review actions update
-the same PostgreSQL record the API and console read.
-
-![Findings](screenshots/findings.png)
-
-### External intelligence without losing provenance
-
-FOFA search, preview and import run on the control plane; the API key never reaches the browser or
-scan containers. Queries can be saved, cached, previewed and turned into refresh plans. Import
-keeps the source run and external identifiers, and explicitly does not expand the company scope
-without operator confirmation.
-
-Hunter is available as a second connector on the same preview/import pipeline. Captured proxy
-traffic can also be imported into the asset inventory, and scan candidates are deduplicated across
-jobs by a normalized fingerprint while every per-job observation is kept.
-
-App Store discovery uses the keyless iTunes Search API to find and import iOS apps. Android,
-mini-program and Harmony sources can use separate authorized store connectors with encrypted keys,
-or be imported manually in the same tab. An ICP connector can
-query a configured provider for filing numbers, backfill a company's root domains, or accept bulk
-`domain,ICP,company` records when no provider is available.
 
 <p align="center">
-  <img src="screenshots/fofa-sync.png" alt="FOFA asset sync" width="49%">
-  <img src="screenshots/fofa-preview.png" alt="FOFA preview" width="49%">
+  <img src="screenshots/v2/fofa-sync.png" alt="FOFA asset sync" width="49%">
+  <img src="screenshots/v2/fofa-preview.png" alt="FOFA preview" width="49%">
 </p>
 
-### Operations in the same console
+![Message center](screenshots/v2/message-center.png)
 
-Tasks and companies stay next to the assets and findings they produce. Notifications are managed
-from one Message center: push channels, chat bot, delivery records and global settings.
+</details>
 
-<p align="center">
-  <img src="screenshots/tasks.png" alt="Tasks" width="49%">
-  <img src="screenshots/companies.png" alt="Companies" width="49%">
-</p>
+## Architecture
 
-![Message center](screenshots/message-center.png)
+```text
+Operators · API clients · MCP clients · chat bridges
+                       │
+                       ▼
+        Next.js console + Go control plane
+     (auth, API, SSE, approvals, orchestration, HA leader lock)
+        │                 │                       │
+        ▼                 ▼                       ▼
+  PostgreSQL 16     Runtime and proxy       Scan plane
+  assets (3 planes)  runner ──► worker +    local / remote nodes
+  tasks / evidence        egress proxy     13 pinned engines
+  findings / audit        │                observations / artifacts
+                          ▼
+                    mTLS remote agents
+                    tunnel + worker + pivot
+        │
+        └──► Access plane: WebShell + Sliver server/adapter
+```
 
-## Capabilities at a glance
-
-| Area | What is implemented |
+| Component | Responsibility |
 | --- | --- |
-| AI runtime | Planner/worker execution, Anthropic and OpenAI-compatible providers, provider pool, quota-aware failover, live model tests |
-| Evidence | Traffic capture/replay, request/response evidence, command output, finding retest and review state |
-| Assets | Unified inventory, source provenance, asset families, DNS/HTTP enrichment, favicons, screenshots, scan history, traffic-capture import |
-| Scan plane | Jobs, versioned workflows, schedules, local/remote nodes, engine packs, sealed subfinder provider keys delivered per node, fingerprintx service fingerprinting, rad Chromium browser crawling, trufflehog secret scanning, 374 native + 6,842 bundled ScopeSentry web fingerprints with AGPL provenance, page monitors, job-to-job asset diffs, cross-job candidate dedup, asynchronous asset-ingest webhooks |
-| External sources | FOFA config/accounts/queries/refresh plans, Hunter search/import, App Store app discovery, ICP filing backfill, preview/import, ScopeSentry sync, external scan-result ingestion |
-| Integrations | Read-only MCP server (`POST /api/mcp/server`, 11 asset/scan/finding tools) and durable asset-ingest hooks with asset-type/company filters, HMAC signing, SSRF guards and retries |
-| Operations | Companies and scopes, tasks, approvals, message center, users, audit logs, backups, reinstall, active-passive control-plane coordination via `GET /api/system/control-plane` |
-| Deployment | Docker Compose, one-click install/update/reinstall, single binary, remote Kali deploy script |
+| `web/` | Next.js 16 / React 19 operator console, statically exported and embedded into the Go binary for packaged builds. |
+| `cmd/suncrow`, `server/` | Go control plane: HTTP API, authentication and SSO, SSE, orchestration, approvals, background singletons and HA leader lock. |
+| `db/` | PostgreSQL 16 schema, forward-only migrations, encrypted secret columns, three-plane asset stores, evidence and audit persistence. |
+| `agent/`, `sandbox/`, `cmd/suncrow-runner` | Planner/worker runtime, per-task Docker worker and scope-aware egress proxy, with a dedicated task-network address pool. |
+| `scan/`, `cmd/suncrow-scan-node` | Scan job/workflow scheduler, signed work leases, engine adapters, content packages, node lifecycle and artifacts. |
+| `link/`, `egress/`, `agent/linkclient`, `legacy/agent` | Internal proxy enrollment, mTLS multiplexed link, TaskFS, reservations, reachability, pivot chains and the legacy tunnel-only agent. |
+| `postex/`, `server/access*`, `sliver-*` | Access-plane service, WebShell transport, action ledger, approval dispatcher and Sliver server/adapter integration. |
+| `traffic/`, `evidence/`, `intercept/`, `report/` | Recording/replay/rewrite proxy, evidence archive, deterministic target guardrails and finding reports. |
+| `mcphttp/`, `notify/`, `scan/collector`, `scan/assetsource`, `knowledge/` | MCP client/server plumbing, notification channels, declarative collectors, external asset connectors and ATT&CK/CWE/WSTG knowledge. |
+
+The default Compose stack publishes the console on `8787`, the recording proxy on `8788` and the
+proxy-agent enrollment listener on `8443`. The runner API listens on `8789` inside the Compose
+network and is not published to the host.
+
+<a id="quick-start"></a>
 
 ## Quick start
 
@@ -227,7 +235,7 @@ POSTGRES_PASSWORD=replace-with-a-strong-password
 SUNCROW_RUNNER_TOKEN=replace-with-openssl-rand-hex-32
 ```
 
-Then start the stack:
+Start the stack:
 
 ```bash
 docker compose up -d --build
@@ -240,41 +248,14 @@ docker compose logs suncrow | grep "Setup token"
 ```
 
 The console binds to `0.0.0.0` by default for LAN access. Set `SUNCROW_BIND_ADDR=127.0.0.1` for a
-host-only install.
-
-## Architecture
-
-```text
-Browser
-  │
-  ▼
-Next.js console ──► Go control plane ──► PostgreSQL 16
-                         │
-                         ├──► agent runtime ──► Docker worker ──► egress proxy
-                         ├──► scan controller ──► local / remote scan nodes
-                         └──► asset enrichment (DNS, HTTP, screenshots, FOFA)
-```
-
-| Component | Responsibility |
-| --- | --- |
-| `cmd/suncrow` | Control plane, API, authentication, orchestration and web UI host |
-| `cmd/suncrow-runner` | Docker execution broker and outbound proxy agent |
-| Worker container | Per-task command execution under resource and network limits |
-| Egress proxy | Scope-aware outbound traffic enforcement and audit capture |
-| Scan node | Pulls signed work, runs hardened engine adapters, reports observations |
-| `web/` | Next.js operator console |
-| PostgreSQL 16 | Persistent source of truth for tasks, assets, evidence and findings |
-
-The default Compose stack publishes the console on `8787`, the recording proxy on `8788` and the
-proxy-agent enrollment listener on `8443`. Override the host side with `SUNCROW_PUBLISH_PORT`,
-`SUNCROW_PROXY_PUBLISH_PORT` and `SUNCROW_AGENT_PUBLISH_PORT`; container-side ports stay fixed.
-The runner API listens on `8789` inside the Compose network and is not published to the host.
+host-only install. See [`INSTALL.md`](INSTALL.md) for Docker Desktop, rootless Podman, local build
+and troubleshooting details.
 
 ## Themes
 
 Suncrow ships 11 presets, each with light and dark token sets. Switch them from
 **Preferences → Theme Preset**; the header button cycles light, dark and system. Presets change
-colour, surfaces, radii and chart colours only — never routes, data or permissions. The choice is
+colour, surfaces, radii and chart colours only, never routes, data or permissions. The choice is
 stored in a cookie and applied before first paint.
 
 | Theme | `theme_preset` | Character |
@@ -289,7 +270,7 @@ stored in a cookie and applied before first paint.
 | Suncrow Gold | `suncrow-gold` | Warm copper and burnished gold |
 | Suncrow Iris | `suncrow-iris` | Soft violet and rounded surfaces |
 | Suncrow Jade | `suncrow-jade` | Tea green and pine |
-| Suncrow Signal | `suncrow-signal` | High-contrast red-orange |
+| Suncrow Signal | `suncrow-signal` | High-contrast red-orange and hard edges |
 
 <details>
 <summary><strong>Open the light/dark gallery for all 11 presets</strong></summary>
@@ -298,47 +279,47 @@ stored in a cookie and applied before first paint.
 
 **Suncrow Gold** — the palette used throughout this README
 
-![Suncrow Gold light and dark](screenshots/themes/suncrow-gold.png)
+![Suncrow Gold light and dark](screenshots/v2/themes/suncrow-gold.png)
 
 **Suncrow Aurora**
 
-![Suncrow Aurora light and dark](screenshots/themes/suncrow-aurora.png)
+![Suncrow Aurora light and dark](screenshots/v2/themes/suncrow-aurora.png)
 
 **Suncrow Dusk**
 
-![Suncrow Dusk light and dark](screenshots/themes/suncrow-dusk.png)
+![Suncrow Dusk light and dark](screenshots/v2/themes/suncrow-dusk.png)
 
 **Suncrow Jade**
 
-![Suncrow Jade light and dark](screenshots/themes/suncrow-jade.png)
+![Suncrow Jade light and dark](screenshots/v2/themes/suncrow-jade.png)
 
 **Suncrow Dawn**
 
-![Suncrow Dawn light and dark](screenshots/themes/suncrow-dawn.png)
+![Suncrow Dawn light and dark](screenshots/v2/themes/suncrow-dawn.png)
 
 **Suncrow Ember**
 
-![Suncrow Ember light and dark](screenshots/themes/suncrow-ember.png)
+![Suncrow Ember light and dark](screenshots/v2/themes/suncrow-ember.png)
 
 **Suncrow Iris**
 
-![Suncrow Iris light and dark](screenshots/themes/suncrow-iris.png)
+![Suncrow Iris light and dark](screenshots/v2/themes/suncrow-iris.png)
 
 **Suncrow Cyan**
 
-![Suncrow Cyan light and dark](screenshots/themes/suncrow-cyan.png)
+![Suncrow Cyan light and dark](screenshots/v2/themes/suncrow-cyan.png)
 
 **Suncrow Citrus**
 
-![Suncrow Citrus light and dark](screenshots/themes/suncrow-citrus.png)
+![Suncrow Citrus light and dark](screenshots/v2/themes/suncrow-citrus.png)
 
 **Suncrow Signal**
 
-![Suncrow Signal light and dark](screenshots/themes/suncrow-signal.png)
+![Suncrow Signal light and dark](screenshots/v2/themes/suncrow-signal.png)
 
 **Suncrow Mono**
 
-![Suncrow Mono light and dark](screenshots/themes/default.png)
+![Suncrow Mono light and dark](screenshots/v2/themes/default.png)
 
 </details>
 
@@ -346,27 +327,24 @@ stored in a cookie and applied before first paint.
 
 ### Requirements
 
-Docker deployment:
-
 - Docker Engine 24+ or Docker Desktop, Compose v2 and buildx
 - 4 GiB RAM plus swap recommended for the first image build
-- Host ports `8787` and `8788` by default
+- Host ports `8787` and `8788` available by default
 - An Anthropic or OpenAI-compatible key for AI exploration; it can be added after first login
+- Local build: Go `1.26.12`, Node.js `22` and PostgreSQL 16
 
-Local build: Go `1.26.11`, Node.js `22` and PostgreSQL 16.
-
-### Script flows
+### Scripts
 
 | Script | Purpose | Key behavior |
 | --- | --- | --- |
-| `./install.sh` | First install | Checks Docker and buildx, creates `.env`, prepares the optional scan node, downloads GeoIP, builds and waits for `/api/health` |
-| `./update.sh` | Upgrade while keeping data | Optional fast-forward pull, rebuilds services, recreates the scan node and verifies its heartbeat and build version |
+| `./install.sh` | First install | Checks Docker and buildx, creates `.env`, prepares the optional local scan node, downloads GeoIP, builds and waits for `/api/health` |
+| `./update.sh` | Upgrade while keeping data | Optional fast-forward pull, rebuilds services, recreates the scan node and verifies heartbeat and build version |
 | `./reinstall.sh` | Full reset | Backs up by default, requires `RESET`, removes the stack and runtime state, then runs `install.sh` |
-| `./scripts/deploy-kali.ps1` | Remote Kali deploy | Verifies tracked changes and `origin/main`, rebuilds and recreates the stack and scan node, then waits for health and heartbeat |
+| `./scripts/deploy-kali.ps1` | Remote Kali deployment | Verifies tracked changes and `origin/main`, rebuilds the stack and scan node, then waits for health and heartbeat |
 
 ### Configuration
 
-All application settings use the `SUNCROW_*` namespace. The most important variables are:
+Application settings use the `SUNCROW_*` namespace.
 
 | Variable | Purpose |
 | --- | --- |
@@ -375,23 +353,31 @@ All application settings use the `SUNCROW_*` namespace. The most important varia
 | `POSTGRES_PASSWORD` | PostgreSQL password used by the Compose stack |
 | `SUNCROW_SECRET_KEY` | Optional key for encrypted secrets; generated under `keys/` when empty |
 | `SUNCROW_SANDBOX` | `required` by default; `off` is an explicit degraded mode |
-| `SUNCROW_GEOIP_DB` | Optional MaxMind-compatible MMDB; DB-IP Lite is downloaded and updated weekly otherwise |
 | `SUNCROW_ASSET_AUTO_ENRICH` | Background DNS/HTTP completion; on by default |
-| `SUNCROW_DOH_RESOLVER` | Recovers real addresses over DoH when the resolver returns Clash-style fake IPs (198.18/15); defaults to `https://dns.alidns.com/resolve`, `off` disables |
-| `SUNCROW_OTX_API_KEY` | Optional; enables AlienVault OTX passive DNS as an extra root-domain discovery source |
+| `SUNCROW_TASK_SUBNET_POOL` | Dedicated IPv4 pool for per-task internal networks; default `10.200.0.0/16` |
+| `SUNCROW_CONTROL_PLANE_HA` | Enables PostgreSQL leader-lock coordination for active-passive control planes |
 | `SUNCROW_NOISE_PROFILE` | Target-request pacing: `off`, `quiet`, `balanced` or `aggressive` |
-| `SUNCROW_LLM_TRUST_FAKE_IP` | Only for Clash/Mihomo fake-IP DNS; never allows IP literals or plain HTTP |
-| `SUNCROW_NVD_API_KEY` | Optional NVD API key; raises the NVD rate limit for risk-calendar syncs |
-| `SUNCROW_KEV_FEED_URL` | Override the CISA KEV feed URL (default: CISA's public JSON feed) |
-| `SUNCROW_NVD_FEED_URL` | Override the NVD CVE API base URL |
-| `SUNCROW_EPSS_FEED_URL` | Override the FIRST EPSS API base URL |
-| `SUNCROW_INGEST_HOOK_ALLOW_LOCAL` | Allow asset-ingest webhooks to reach loopback collectors; off by default, link-local/metadata addresses stay blocked |
-| `SUNCROW_COLLECTOR_REGISTRY_ALLOW_LOCAL` | Allow signed collector-registry sources on loopback for local testing; off by default, link-local/metadata addresses stay blocked |
+| `SUNCROW_GEOIP_DB` | Optional MaxMind-compatible MMDB; otherwise DB-IP Lite is downloaded weekly |
 
-See [`.env.example`](.env.example) for the full list and [`INSTALL.md`](INSTALL.md) for deployment
-details.
+See [`.env.example`](.env.example) for the complete list and [`docs/OPS.md`](docs/OPS.md) for
+production operations.
 
-### Backup and reset
+### Docker Desktop on Windows and macOS
+
+Docker Desktop bind mounts can defeat the agent isolation self-test. Layer the named-volume desktop
+overlay:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+```
+
+Use the same `-f` pair for logs, updates and shutdown. Docker Engine in WSL2 has the same constraint
+when the checkout lives under `/mnt/c`; move the checkout to the WSL2 filesystem. Back up `./keys`
+and `./data` before migrating an existing installation. See [`INSTALL.md`](INSTALL.md) for details.
+
+<a id="backups"></a>
+
+### Backups and reset
 
 ```bash
 ./scripts/backup.sh          # PostgreSQL, ./data and ./keys
@@ -401,42 +387,117 @@ details.
 
 Losing `keys/` makes encrypted secrets in the database unrecoverable.
 
-## Security
+## Develop and verify
 
-- Use Suncrow only against systems you own or are explicitly authorized to test.
-- Keep the console private; do not expose it directly to the public internet.
-- Treat setup tokens, `SUNCROW_RUNNER_TOKEN`, database passwords and model keys as secrets.
-- Keep the Docker sandbox and egress policy enabled for untrusted targets.
-- Review findings and captured evidence before reporting or acting on them.
-- Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
+The repository includes a local verification runner mirroring CI:
+
+```bash
+./scripts/verify.sh          # fast Go, web and script checks
+./scripts/verify.sh --full   # adds race tests and the static web build
+```
+
+Manual checks:
+
+```bash
+go build ./...
+go test -p 1 ./...
+
+cd web
+npm ci
+npm run test:i18n
+npx tsc --noEmit
+npm run build:static
+```
+
+Database-backed Go tests use `SUNCROW_PG_DSN` and skip when it is unset. Docker, migration,
+security and release packaging changes have additional CI jobs; see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+<a id="contribute"></a>
+
+## Contribute
+
+**Suncrow is looking for maintainers and long-term contributors.** The project is intentionally
+modular: most meaningful work can be owned end to end without touching the entire stack.
+
+### Where help matters most
+
+- **Intranet and cloud asset planes:** AD/Entra collection coverage, network scopes, identity and
+  permission relationships, and snapshot reliability.
+- **Scan content and engines:** new digest-pinned engine adapters, workflows, fingerprint packs,
+  wordlists, quality gates and reproducible benchmarks.
+- **Access plane:** WebShell and Sliver workflows, safe action templates, auditability, and
+  additional provider adapters once real demand is clear.
+- **Remote agents and proxy:** cross-platform reliability, Windows compatibility validation,
+  reachability, egress enforcement, pivot chains and recovery tests.
+- **AI runtime and integrations:** provider compatibility, MCP tools and clients, agent/skill
+  authoring, knowledge packs, chat bridges and evaluation harnesses.
+- **Frontend and accessibility:** theme polish, information density, large-table ergonomics,
+  dialogs, keyboard navigation, mobile behavior and translations across all six locales.
+- **Docs and reproducibility:** runnable examples, deployment recipes, sanitized screenshots,
+  migration notes, troubleshooting and test infrastructure.
+
+### What makes a great contribution
+
+- Keep one logical change per pull request and explain the problem, behavior change and checks.
+- Add or update tests when behavior changes; isolate migrations, concurrency and security changes.
+- Update documentation and every supported locale for user-facing copy.
+- Prefer small, reviewable improvements. For larger work, open an issue or draft PR first so the
+  design can be discussed before implementation.
+- Never include credentials, customer data, private target data or generated build artifacts.
+
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) or [`CONTRIBUTING.zh-CN.md`](CONTRIBUTING.zh-CN.md) for
+development setup, verification commands and review expectations. Report vulnerabilities privately
+according to [`SECURITY.md`](SECURITY.md).
+
+## Documentation
+
+Start at the [documentation index](docs/README.md) (also available in
+[简体中文](docs/README.zh-CN.md)), which separates shipped guides from design baselines and
+roadmaps.
+
+- [Installation and troubleshooting](INSTALL.md)
+- [Operations guide](docs/OPS.md)
+- [Architecture notes](docs/ARCHITECTURE.md)
+- [AI execution guardrails](docs/ai-guardrails.zh-CN.md)
+- [Asset resource planes design](docs/asset-resource-planes-design.zh-CN.md)
+- [Declarative collector plugins](docs/collection-plugins.zh-CN.md)
+- [Read-only MCP server](docs/mcp-server.zh-CN.md)
+- [Internal proxy and remote agent status](docs/remote-agent-status.md)
+- [Access plane design v2](docs/c2-webshell-design-v2.zh-CN.md)
+- [Scan plane roadmap](docs/scan-plane-roadmap.zh-CN.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
+- [Project provenance](docs/UPSTREAM.md)
 
 ## Project layout
 
 ```text
-cmd/                 Go entry points
-agent/               Planner, worker and evidence workflow
-server/              HTTP API, orchestration and authentication
-sandbox/             Docker isolation and egress enforcement
-db/                  PostgreSQL schema and stores
+cmd/                 Control plane, runner, scan node, egress proxy and helper binaries
+agent/               Planner, workers, tool catalog, MCP and remote-agent client
+assetplane/          Intranet/cloud asset collectors and normalized models
+postex/              Access-plane ledger, approvals, artifacts, WebShell and Sliver adapter
+scan/                Scan contracts, engines, workflows, sources, content and ingest
+server/              HTTP API, orchestration, auth/SSO, approvals and SSE
+db/                  PostgreSQL schema, migrations and stores
+traffic/             Recording/replay/rewrite proxy and traffic archive
+sandbox/             Docker isolation and scope-aware egress enforcement
 web/                 Next.js operator console
-docs/                Design, operations and security documentation
+docs/                Guides, designs, roadmaps and reference material
+screenshots/         Demo screenshots and theme comparisons
 skills/              Built-in agent skills
 ```
 
-## Documentation
+## Security
 
-- [Installation and troubleshooting](INSTALL.md)
-- [Architecture notes](docs/ARCHITECTURE.md)
-- [AI execution guardrails](docs/ai-guardrails.zh-CN.md)
-- [Read-only MCP server](docs/mcp-server.zh-CN.md)
-- [Asset ingest hooks](docs/asset-ingest-hooks.zh-CN.md)
-- [Asset resource planes design](docs/asset-resource-planes-design.zh-CN.md) (Chinese, includes HTML preview)
-- [Scan plane roadmap](docs/scan-plane-roadmap.zh-CN.md)
-- [Scan content quality gates](docs/scan-content-quality.zh-CN.md)
-- [Security policy](SECURITY.md)
-- [Contributing](CONTRIBUTING.md)
-- [Project provenance](docs/UPSTREAM.md)
-- [Changelog](CHANGELOG.md)
+- Use Suncrow only against systems you own or are explicitly authorized to test.
+- Keep the console private; do not expose it directly to the public internet.
+- Treat setup tokens, `SUNCROW_RUNNER_TOKEN`, database passwords, operator bundles and model keys
+  as secrets.
+- Keep the Docker sandbox and egress policy enabled for untrusted targets.
+- Review findings, captured evidence and approval requests before reporting or acting on them.
+- Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
 
 ## License and attribution
 

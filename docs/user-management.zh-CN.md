@@ -1,18 +1,26 @@
 # Suncrow 用户管理功能设计方案（v1）
 
-状态：已实施；2026-12-13 增补当前实现说明
+状态：已实施；2026-12-16 更新当前实现说明
 日期：2026-12-07  
 范围：本地多用户、固定角色、服务端会话、用户管理界面、Microsoft Entra ID OIDC SSO
 不包含：SAML / LDAP / SCIM、用户组、按公司数据隔离、个人访问令牌
 
-### 当前实现状态（2026-12-13）
+### 当前实现状态（2026-12-16）
 
 - 实际角色为 `viewer`、`operator`、`admin` 三个固定角色；`viewer` 只读，不能执行任务、扫描、审批或修改配置。
 - `/system/users` 已包含用户列表、创建/启用/禁用、角色调整、密码重置、会话撤销、账户变更审计和登录审计。
 - 用户列表支持游标分页、搜索和角色/状态过滤；账户变更与登录审计支持服务端分页及筛选。
+- 账户变更与登录审计支持按当前筛选导出 CSV：沿用列表筛选条件，单次最多 10,000 条，超出时截断并通过 `X-SUNCROW-Audit-Truncated` 标记；导出单元格会转义表格公式前缀。
+- 可选审计保留期由 `SUNCROW_USER_AUDIT_RETENTION_DAYS` 控制：未设置或 `0` 关闭；设置为 1–36,500 天时在启动时及此后每日清理超过该天数的 `auth.*` / `user.*` 审计，不影响任务、代理等其他审计记录。
 - `Suncrow` 保留为内置 break-glass 本地账号，不可删除、不可降级，最后一个启用实例不可禁用。
 - Microsoft Entra ID OIDC SSO 已作为可选能力实施：单租户、Authorization Code + PKCE、`state`/`nonce`/JWKS 校验、管理员预创建并显式绑定 Microsoft `oid`；不做 JIT 自动开通、邮箱/UPN 自动关联或 Entra 组到角色同步。
 - `/login` 在 SSO 启用时显示 Microsoft 登录入口；回调通过 60 秒单次换票进入前端，不把 JWT 放进回调 URL。登录审计记录 `method=oidc` 与 `provider=microsoft`。
+- 聊天桥接的 Allow/Block 审批必须绑定启用中的 Suncrow 用户，并在点击时校验 `ApproveTask`；未绑定、关联用户已禁用或无审批权限的聊天身份会被拒绝，且不会消耗审批按钮。`/system/chat-bridge` 可查看、绑定和解绑聊天身份；任务审批与目标锁定会记录审批人的用户 ID、用户名和聊天来源。
+- 所有 SSE 长连接在建立、心跳和发送事件前都会重新校验服务端会话、用户启用状态、当前角色权限和强制改密状态；角色降级、禁用或会话撤销后，下一次复检即关闭连接。
+- 会话请求节流更新 `last_seen_at`（最多每 5 分钟一次），服务启动时及每小时清理一次已过期会话；用户详情支持撤销该用户的全部活动会话。
+- 用户页统计、审计详情和登录页 reducer 已拆分为可单测模块；`npm run test:reducers` 覆盖用户统计、审计视图与登录表单状态转换。
+- `rotate-secrets` 在重加密密钥的同一事务内撤销所有活动 `user_sessions`，不再递增旧版 `auth.password_version`。
+- 登录除按 IP 限流外，还按规范化用户名做有界渐进退避；连续失败达到阈值后返回 `429` 与 `Retry-After`，成功登录会清除该账号的失败状态。
 - 本文中“v1 只有两角色”“v1 不提供 viewer”“SSO 尚未实施”等表述属于原始设计记录，当前行为以上述实现状态为准。
 
 ## 方案摘要
@@ -627,6 +635,8 @@ END $$;
 | `DELETE` | `/api/admin/users/{id}/sessions/{sid}` | 撤销该用户的指定会话 |
 | `POST` | `/api/admin/users/{id}/sessions/revoke-all` | 撤销该用户全部会话 |
 | `GET` | `/api/admin/audit?action=&actor=&target=&before=&limit=` | 认证/用户生命周期审计 |
+| `GET` | `/api/admin/audit/export?scope=&action=&actor=&target=&query=&before=&cursor=` | 按筛选导出账户变更/认证审计 CSV，最多 10,000 条 |
+| `GET` | `/api/admin/auth-audit/export?query=&ip=&result=&since=&before=&cursor=` | 按筛选导出登录审计 CSV，最多 10,000 条 |
 
 ### 7.3 聊天桥接身份映射接口
 
@@ -899,6 +909,13 @@ PR1 可以单独部署和回滚。PR2 升级期间必须停机或确保旧二进
 - `reset-password.sh --account <username>` 更新 `users` 并撤销会话；`--user` 仍是数据库用户参数，不能冲突。
 
 ### 11.3 前端测试
+
+已落地（2026-12-16）：
+
+- `user-management-view.test.mjs`：用户统计、登录审计时间范围、登录方式与详情、账户变更详情、角色名称。
+- `login-page.reducer.test.mjs`：登录表单 patch、提交状态、错误清理、初始化状态检查结束。
+
+既定目标：
 
 - `apiFetch`：401 清会话；403 保留会话并抛 `ForbiddenError`；`password_change_required` 跳转改密。
 - `AuthProvider`：`/me` 成功、401、503 三种状态；`can()` 与侧边栏过滤。

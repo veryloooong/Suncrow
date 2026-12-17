@@ -314,6 +314,7 @@ export function C2SessionDetail() {
                   session={session}
                   tasks={tasks}
                   canKill={isAdmin}
+                  canReconfigure={canOperate}
                   onSubmitted={(accepted) => void onSubmitted(accepted)}
                 />
                 {activeAction && <AccessActionResult action={activeAction} />}
@@ -447,7 +448,7 @@ function AttachAssetDialog({
 
   React.useEffect(() => {
     if (!open) return;
-    setQuery(session.target_host || session.hostname || "");
+    setQuery(session.target_host ?? session.hostname ?? "");
     setAssetId("");
     setNote("");
     setManual(false);
@@ -455,7 +456,7 @@ function AttachAssetDialog({
     void api
       .assets("", 200, 0, session.company_id)
       .then((resp) => {
-        const needle = (session.target_host || session.hostname || "").toLowerCase();
+        const needle = (session.target_host ?? session.hostname ?? "").toLowerCase();
         const sorted = [...resp.assets].sort((a, b) => {
           const ah = `${a.domain ?? ""} ${a.ip ?? ""}`.toLowerCase();
           const bh = `${b.domain ?? ""} ${b.ip ?? ""}`.toLowerCase();

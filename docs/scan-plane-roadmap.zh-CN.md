@@ -2116,7 +2116,7 @@ AI 不负责“驱动每一个扫描请求”，而是负责：
 
 实际菜单只保留 `Jobs`、`Schedules`、`Nodes`、`Workflows` 四个扫描项。模板和引擎包不再拆成独立菜单，统一放在 `/scan/workflows`；`/scan/templates` 和 `/scan/engines` 只作为后端兼容路径，不是前端页面。key 是稳定标识，中文名是产品语言，两者不要求逐字对应。
 
-![发现页](../screenshots/findings.zh-CN.png)
+![发现页](../screenshots/v2/findings.zh-CN.png)
 
 *发现页（功能组）：跨任务漏洞汇总，可按严重度、状态、报告阶段和证据状态筛选。*
 

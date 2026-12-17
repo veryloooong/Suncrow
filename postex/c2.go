@@ -58,12 +58,80 @@ type C2Health struct {
 	LatencyMS int64  `json:"latency_ms"`
 }
 
+type C2ListenerSpec struct {
+	Protocol          string   `json:"protocol"`
+	Host              string   `json:"host,omitempty"`
+	Label             string   `json:"label,omitempty"`
+	Port              int      `json:"port,omitempty"`
+	Domain            string   `json:"domain,omitempty"`
+	Domains           []string `json:"domains,omitempty"`
+	ACME              bool     `json:"acme,omitempty"`
+	DisableOTP        bool     `json:"disable_otp,omitempty"`
+	LongPollTimeoutMS int64    `json:"long_poll_timeout_ms,omitempty"`
+	LongPollJitterMS  int64    `json:"long_poll_jitter_ms,omitempty"`
+	WGNPort           int      `json:"wg_n_port,omitempty"`
+	WGKeyPort         int      `json:"wg_key_port,omitempty"`
+}
+
+type C2ListenerRequest struct {
+	ProviderID  int64
+	Spec        C2ListenerSpec
+	ActorID     string
+	ActorUserID *int64
+	Source      string
+	TaskID      *int64
+	AgentKey    string
+}
+
+type C2PayloadSpec struct {
+	Name                  string `json:"name"`
+	OS                    string `json:"os"`
+	Arch                  string `json:"arch"`
+	Format                string `json:"format,omitempty"`
+	IsBeacon              bool   `json:"is_beacon"`
+	BeaconIntervalSeconds int    `json:"beacon_interval_seconds,omitempty"`
+	BeaconJitterPercent   int    `json:"beacon_jitter_percent,omitempty"`
+	C2URL                 string `json:"c2_url"`
+	WGNPort               int    `json:"wg_n_port,omitempty"`
+	WGKeyPort             int    `json:"wg_key_port,omitempty"`
+	WGPeerTunIP           string `json:"wg_peer_tun_ip,omitempty"`
+}
+
+type C2GeneratedPayload struct {
+	Name                  string `json:"name"`
+	ImplantBuildID        string `json:"implant_build_id"`
+	Filename              string `json:"filename"`
+	Format                string `json:"format"`
+	OS                    string `json:"os"`
+	Arch                  string `json:"arch"`
+	IsBeacon              bool   `json:"is_beacon"`
+	BeaconIntervalSeconds int    `json:"beacon_interval_seconds"`
+	BeaconJitterPercent   int    `json:"beacon_jitter_percent"`
+	C2URL                 string `json:"c2_url"`
+	Data                  []byte `json:"data,omitempty"`
+}
+
+type C2PayloadRequest struct {
+	ProviderID  int64
+	ListenerID  int64
+	Spec        C2PayloadSpec
+	ActorID     string
+	ActorUserID *int64
+	Source      string
+	TaskID      *int64
+	AgentKey    string
+}
+
 // C2Adapter is implemented by the local adapter client. The main process must
 // not import Sliver generated code.
 type C2Adapter interface {
 	Test(ctx context.Context, target C2Target) (C2Health, error)
 	Sync(ctx context.Context, target C2Target) ([]db.C2SessionSnapshot, error)
 	SyncListeners(ctx context.Context, target C2Target) ([]db.C2ListenerSnapshot, error)
+	StartListener(ctx context.Context, target C2Target, spec C2ListenerSpec) (db.C2ListenerSnapshot, error)
+	StopListener(ctx context.Context, target C2Target, externalJobID string) error
+	GeneratePayload(ctx context.Context, target C2Target, spec C2PayloadSpec) (C2GeneratedPayload, error)
+	DeletePayloadBuild(ctx context.Context, target C2Target, name string) error
 	Run(ctx context.Context, target C2Target, sessionKind, externalID, targetOS string, spec TaskSpec) (C2RunOutcome, error)
 	Poll(ctx context.Context, target C2Target, sessionKind, externalID, taskID, kind string) (C2RunOutcome, error)
 	Cancel(ctx context.Context, target C2Target, sessionKind, externalID, taskID string) error

@@ -26,11 +26,13 @@ export function AccessC2TaskPanel({
   session,
   tasks,
   canKill = false,
+  canReconfigure = true,
   onSubmitted,
 }: {
   session: PostexSession;
   tasks: Task[];
   canKill?: boolean;
+  canReconfigure?: boolean;
   onSubmitted: (accepted: AccessActionAccepted) => void;
 }) {
   const [taskId, setTaskId] = React.useState("");
@@ -38,6 +40,8 @@ export function AccessC2TaskPanel({
   const [command, setCommand] = React.useState("");
   const [path, setPath] = React.useState("");
   const [pid, setPid] = React.useState("");
+  const [intervalSeconds, setIntervalSeconds] = React.useState("60");
+  const [jitterPercent, setJitterPercent] = React.useState("10");
   const [reason, setReason] = React.useState("");
   const [preview, setPreview] = React.useState<AccessActionPreview | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -47,19 +51,33 @@ export function AccessC2TaskPanel({
   const needsPath = operation === "cd";
   const needsPid = operation === "terminate_process";
   const needsCommand = operation === "exec";
+  const needsReconfigure = operation === "reconfigure";
   const destructive = ["terminate_process", "kill_implant", "reconfigure"].includes(operation);
   const selectedTask = tasks.find((task) => String(task.id) === String(parsedTaskID));
+  const interval = Number(intervalSeconds);
+  const jitter = Number(jitterPercent);
+  const intervalValid = Number.isSafeInteger(interval) && interval > 0 && interval <= 86400;
+  const jitterValid = Number.isSafeInteger(jitter) && jitter >= 0 && jitter <= 100;
 
   const canSubmit =
     parsedTaskID > 0 &&
     (!needsCommand || command.trim() !== "") &&
     (!needsPath || path.trim() !== "") &&
     (!needsPid || Number(pid) > 0) &&
+    (!needsReconfigure || (intervalValid && jitterValid)) &&
     (!destructive || reason.trim() !== "") &&
     !busy;
 
   const runPreview = async () => {
     if (parsedTaskID <= 0) return;
+    if (needsReconfigure && !intervalValid) {
+      setError(t("Interval must be between 1 and 86400 seconds."));
+      return;
+    }
+    if (needsReconfigure && !jitterValid) {
+      setError(t("Jitter must be between 0 and 100."));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -67,8 +85,12 @@ export function AccessC2TaskPanel({
         session_id: session.id,
         action: operation === "exec" ? "exec" : "task",
         task_id: parsedTaskID,
+        provider_task_type: operation,
         command: needsCommand ? command.trim() : undefined,
         path: needsPath ? path.trim() : undefined,
+        pid: needsPid ? Number(pid) : undefined,
+        interval_seconds: needsReconfigure ? interval : undefined,
+        jitter_percent: needsReconfigure ? jitter : undefined,
       });
       setPreview(next);
     } catch (err) {
@@ -105,6 +127,8 @@ export function AccessC2TaskPanel({
           command: needsCommand ? command.trim() : undefined,
           path: needsPath ? path.trim() : undefined,
           pid: needsPid ? Number(pid) : undefined,
+          interval_seconds: needsReconfigure ? interval : undefined,
+          jitter_percent: needsReconfigure ? jitter : undefined,
           reason: reason.trim() || undefined,
         },
         newIdempotencyKey(),
@@ -148,7 +172,14 @@ export function AccessC2TaskPanel({
         </div>
         <div className="grid gap-1.5">
           <Label>{t("Operation")}</Label>
-          <Select value={operation} onValueChange={(value) => setOperation(value as Operation)}>
+          <Select
+            value={operation}
+            onValueChange={(value) => {
+              setOperation(value as Operation);
+              setPreview(null);
+              setError("");
+            }}
+          >
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
@@ -159,7 +190,7 @@ export function AccessC2TaskPanel({
               <SelectItem value="cd">{t("Change directory")}</SelectItem>
               <SelectItem value="terminate_process">{t("Terminate process")}</SelectItem>
               {canKill && <SelectItem value="kill_implant">{t("Kill implant")}</SelectItem>}
-              {canKill && <SelectItem value="reconfigure">{t("Reconfigure beacon")}</SelectItem>}
+              {canReconfigure && <SelectItem value="reconfigure">{t("Reconfigure beacon")}</SelectItem>}
             </SelectContent>
           </Select>
         </div>
@@ -189,6 +220,18 @@ export function AccessC2TaskPanel({
           <Input value={pid} onChange={(e) => setPid(e.target.value)} inputMode="numeric" />
         </div>
       )}
+      {needsReconfigure && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-1.5">
+            <Label>{t("Beacon interval (s)")}</Label>
+            <Input value={intervalSeconds} onChange={(e) => setIntervalSeconds(e.target.value)} inputMode="numeric" />
+          </div>
+          <div className="grid gap-1.5">
+            <Label>{t("Jitter (%)")}</Label>
+            <Input value={jitterPercent} onChange={(e) => setJitterPercent(e.target.value)} inputMode="numeric" />
+          </div>
+        </div>
+      )}
       {destructive && (
         <div className="grid gap-1.5">
           <Label>{t("Reason")}</Label>
@@ -201,9 +244,7 @@ export function AccessC2TaskPanel({
           <RadioTowerIcon />
           <AlertTitle>{t("Beacon task")}</AlertTitle>
           <AlertDescription>
-            {t(
-              "This task is queued until the beacon checks in. Sleep and jitter determine when the result arrives.",
-            )}
+            {t("This task is queued until the beacon checks in. Sleep and jitter determine when the result arrives.")}
           </AlertDescription>
         </Alert>
       )}

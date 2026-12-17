@@ -47,6 +47,8 @@ func writeTaskCategoryError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, db.ErrTaskCategoryNameConflict):
 		writeErr(w, http.StatusConflict, "category name already exists")
+	case errors.Is(err, db.ErrTaskCategorySystemOwned):
+		writeErr(w, http.StatusConflict, "system task category cannot be deleted")
 	case errors.Is(err, db.ErrTaskCategoryNotFound), errors.Is(err, db.ErrTaskCategoryTaskNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	default:

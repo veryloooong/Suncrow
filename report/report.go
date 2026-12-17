@@ -86,6 +86,7 @@ func Markdown(in Input) string {
 	// vulnerability of this task (the same rule as findings_total and goal
 	// proof), so the deliverable neither counts nor lists it.
 	fs := make([]findingView, 0, len(in.Findings))
+	duplicates := make([]findingView, 0)
 	excluded := 0
 	for _, n := range in.Findings {
 		v := parseFinding(n)
@@ -98,6 +99,10 @@ func Markdown(in Input) string {
 			excluded++
 			continue
 		}
+		if v.Q.DuplicateOf > 0 {
+			duplicates = append(duplicates, v)
+			continue
+		}
 		fs = append(fs, v)
 	}
 
@@ -106,6 +111,9 @@ func Markdown(in Input) string {
 	fmt.Fprintf(&b, "- Confirmed findings: **%d**\n", len(fs))
 	if excluded > 0 {
 		fmt.Fprintf(&b, "- Left out after triage (false positive, duplicate or ignored): %d\n", excluded)
+	}
+	if len(duplicates) > 0 {
+		fmt.Fprintf(&b, "- Repeated observations linked to existing findings: %d\n", len(duplicates))
 	}
 	fmt.Fprintf(&b, "- Assets: ")
 	var types []string
@@ -124,7 +132,11 @@ func Markdown(in Input) string {
 	// findings
 	fmt.Fprintf(&b, "## Findings\n\n")
 	if len(fs) == 0 {
-		b.WriteString("_No vulnerabilities confirmed this time._\n\n")
+		if len(duplicates) > 0 {
+			b.WriteString("_No new unique vulnerabilities confirmed this time._\n\n")
+		} else {
+			b.WriteString("_No vulnerabilities confirmed this time._\n\n")
+		}
 	} else {
 		sort.SliceStable(fs, func(i, j int) bool { return severityRank(fs[i].Severity) < severityRank(fs[j].Severity) })
 		for i, f := range fs {
@@ -140,6 +152,14 @@ func Markdown(in Input) string {
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			b.WriteString(detailedReport(f.Q.Report, "**Detailed report:**"))
 		}
+	}
+	if len(duplicates) > 0 {
+		fmt.Fprintf(&b, "## Repeated observations\n\n")
+		for _, f := range duplicates {
+			fmt.Fprintf(&b, "- **%s** — finding record #%d repeats canonical finding #%d. Evidence remains available in the finding history.\n",
+				nz(f.Name, nz(f.VulnClass, "Uncategorized")), f.Q.RecordID, f.Q.DuplicateOf)
+		}
+		b.WriteString("\n")
 	}
 
 	if c := in.Coverage; c != nil {

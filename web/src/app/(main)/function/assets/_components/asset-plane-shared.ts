@@ -5,6 +5,7 @@ import {
   CloudIcon,
   GlobeIcon,
   LaptopIcon,
+  LayoutDashboardIcon,
   type LucideIcon,
   RouteIcon,
   ServerIcon,
@@ -34,7 +35,7 @@ export type PlaneSummaryCard = {
 };
 
 export const INTRANET_TYPES: PlaneType[] = [
-  { key: "all", label: planeText("全部", "All"), icon: BoxesIcon },
+  { key: "overview", label: planeText("总览", "Overview"), icon: LayoutDashboardIcon },
   { key: "host", label: planeText("主机", "Hosts"), icon: ServerIcon },
   { key: "ad_domain", label: planeText("AD域", "AD domains"), icon: Building2Icon },
   { key: "identity", label: planeText("身份", "Identities"), icon: UsersIcon },
@@ -44,7 +45,7 @@ export const INTRANET_TYPES: PlaneType[] = [
 ];
 
 export const CLOUD_TYPES: PlaneType[] = [
-  { key: "all", label: planeText("全部", "All"), icon: BoxesIcon },
+  { key: "overview", label: planeText("总览", "Overview"), icon: LayoutDashboardIcon },
   { key: "aad_tenant", label: planeText("AAD租户", "AAD tenants"), icon: CloudIcon },
   { key: "identity_principal", label: planeText("身份主体", "Identity principals"), icon: UsersIcon },
   { key: "app_sp", label: planeText("应用与服务主体", "Apps & service principals"), icon: GlobeIcon },

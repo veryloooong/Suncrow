@@ -139,6 +139,8 @@ import type {
   TaskArchive,
   TaskArchiveState,
   TaskCategory,
+  TaskCategoryMode,
+  TaskCategorySource,
   TaskCredentialInput,
   TaskStatus,
 } from "@/lib/types";
@@ -500,9 +502,22 @@ export default function TasksPage() {
 
   const applyTaskCategoryMove = React.useCallback(
     (taskID: string, category: TaskCategory | null) => {
+      const source: TaskCategorySource = category ? "manual" : "uncategorized";
+      const classifiedAt = new Date().toISOString();
       setTasks((current) => {
         const next = current.map((task) =>
-          task.id === taskID ? { ...task, category_id: category?.id, category_name: category?.name } : task,
+          task.id === taskID
+            ? {
+                ...task,
+                category_id: category?.id,
+                category_name: category?.name,
+                category_source: source,
+                category_confidence: undefined,
+                category_reason: "",
+                category_classifier_version: "",
+                category_classified_at: classifiedAt,
+              }
+            : task,
         );
         lastRef.current = JSON.stringify(next);
         return next;
@@ -1272,6 +1287,16 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
           <TaskNameEditor task={task} onRename={onRename} readOnly={!canOperate} />
+          {task.category_name && (
+            <Badge
+              variant="secondary"
+              className="max-w-24 shrink-0 truncate px-1.5 py-0 font-normal text-[10px]"
+              title={task.category_reason ? task.category_reason : task.category_name}
+            >
+              {task.category_source === "auto" ? `${t("Auto")} · ` : ""}
+              {task.category_name}
+            </Badge>
+          )}
           {task.active && <StarIcon className="size-4 shrink-0 fill-amber-400 text-amber-400" />}
           {taskIsPinned(task) && <PinIcon className="size-4 shrink-0 text-primary" aria-label={t("Pinned")} />}
         </div>
@@ -2823,6 +2848,7 @@ function CategoryDropTarget({
   value,
   name,
   count,
+  isSystem = false,
   selected,
   disabled,
   onSelect,
@@ -2830,6 +2856,7 @@ function CategoryDropTarget({
   value: string;
   name: string;
   count: number;
+  isSystem?: boolean;
   selected: boolean;
   disabled: boolean;
   onSelect: () => void;
@@ -2847,7 +2874,14 @@ function CategoryDropTarget({
       )}
       onClick={onSelect}
     >
-      <span className="block truncate font-medium text-sm">{name}</span>
+      <span className="flex items-center gap-1.5">
+        <span className="block truncate font-medium text-sm">{name}</span>
+        {isSystem && (
+          <Badge variant="outline" className="shrink-0 px-1 py-0 font-normal text-[10px]">
+            {t("System")}
+          </Badge>
+        )}
+      </span>
       <span className="block truncate text-muted-foreground text-xs">
         {isOver ? t("Release to move") : t("{count} tasks", { count })}
       </span>
@@ -3123,6 +3157,7 @@ function CategoryManagementSheet({
                         value={String(category.id)}
                         name={category.name}
                         count={category.task_count}
+                        isSystem={category.is_system}
                         selected={selectedView === category.id}
                         disabled={movingTaskID != null}
                         onSelect={() => selectCategory(category)}
@@ -3199,7 +3234,7 @@ function CategoryManagementSheet({
             <DragOverlay>{activeTask ? <CategoryTaskDragPreview task={activeTask} /> : null}</DragOverlay>
           </DndContext>
           <SheetFooter className="border-t px-6 py-4 sm:flex-row sm:items-center">
-            {selectedCategory && (
+            {selectedCategory && !selectedCategory.is_system && (
               <Button
                 type="button"
                 variant="destructive"
@@ -3273,6 +3308,7 @@ function CreateTaskSheet({
 }) {
   const [open, setOpen] = React.useState(false);
   const [name, setName] = React.useState("");
+  const [categoryMode, setCategoryMode] = React.useState<TaskCategoryMode>("auto");
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
   const [goal, setGoal] = React.useState("");
@@ -3343,13 +3379,18 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
+    if (categoryMode === "manual" && categoryID == null) {
+      toast.error(t("Select a category"));
+      return;
+    }
     setCreating(true);
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
       await api.createTask({
         name: name.trim(),
-        categoryId: categoryID,
+        categoryMode,
+        categoryId: categoryMode === "manual" ? categoryID : undefined,
         description: description.trim(),
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
@@ -3375,6 +3416,7 @@ function CreateTaskSheet({
       });
       toast.success(t("Task created"));
       setName("");
+      setCategoryMode("auto");
       setCategoryID(undefined);
       setDescription("");
       setGoal("");
@@ -3434,7 +3476,13 @@ function CreateTaskSheet({
               onApply={(template) => {
                 setDescription(template.description);
                 setGoal(template.goal);
-                setCategoryID(template.category_id ?? undefined);
+                if (template.category_id != null) {
+                  setCategoryMode("manual");
+                  setCategoryID(template.category_id);
+                } else {
+                  setCategoryMode("auto");
+                  setCategoryID(undefined);
+                }
                 setInterceptRules(template.intercept_rules ?? []);
                 setUploadCount(0);
               }}
@@ -3450,17 +3498,38 @@ function CreateTaskSheet({
               />
             </div>
             <Field>
-              <FieldLabel htmlFor="task-category">{t("Task category")}</FieldLabel>
-              <CategoryPicker
-                categories={categories}
-                value={categoryID}
-                onValueChange={setCategoryID}
-                onCategoryCreated={onCategoriesChanged}
-                portalContainer={sheetContentRef}
-              />
+              <FieldLabel htmlFor="task-category-mode">{t("Task category")}</FieldLabel>
+              <Select
+                value={categoryMode}
+                onValueChange={(value) => {
+                  const mode = value as TaskCategoryMode;
+                  setCategoryMode(mode);
+                  if (mode !== "manual") setCategoryID(undefined);
+                }}
+              >
+                <SelectTrigger id="task-category-mode" className="w-56">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="auto">{t("Auto")}</SelectItem>
+                    <SelectItem value="manual">{t("Manual")}</SelectItem>
+                    <SelectItem value="none">{t("Uncategorized")}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              {categoryMode === "manual" && (
+                <CategoryPicker
+                  categories={categories}
+                  value={categoryID}
+                  onValueChange={setCategoryID}
+                  onCategoryCreated={onCategoriesChanged}
+                  portalContainer={sheetContentRef}
+                />
+              )}
               <FieldDescription>
                 {t(
-                  "Optional, single category; used for task list filtering and archiving, never affecting agent execution.",
+                  "Auto-detected by default; used for task list filtering and archiving, never affecting agent execution.",
                 )}
               </FieldDescription>
             </Field>

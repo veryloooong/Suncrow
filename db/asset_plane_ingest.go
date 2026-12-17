@@ -41,6 +41,11 @@ type planeIngestTx struct {
 }
 
 func newPlaneIngestTx(d *DB, scopeID int64, plane, sourceKind string, sourceID int64, seenAt time.Time) (*planeIngestTx, error) {
+	if plane == AssetPlaneIntranet {
+		if err := requireIntranetCompanyScope(d, scopeID); err != nil {
+			return nil, err
+		}
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err

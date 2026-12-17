@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import {
+  Building2Icon,
   CheckCircle2Icon,
   CircleAlertIcon,
   Clock3Icon,
@@ -270,7 +271,7 @@ export function AssetPlaneSourcesManager({
   plane,
   ownerScope,
   ownerLabel,
-  companies: _companies,
+  companies = [],
   onChanged,
 }: {
   open: boolean;
@@ -281,7 +282,10 @@ export function AssetPlaneSourcesManager({
   companies?: Company[];
   onChanged?: () => void;
 }) {
-  const canManage = ownerScope === "unassigned" || ownerScope.startsWith("company:");
+  const canManage =
+    plane === "intranet"
+      ? ownerScope.startsWith("company:")
+      : ownerScope === "unassigned" || ownerScope.startsWith("company:");
   const [tab, setTab] = React.useState("sources");
   const [sources, setSources] = React.useState<AssetPlaneSourceDetail[]>([]);
   const [loading, setLoading] = React.useState(false);
@@ -302,6 +306,30 @@ export function AssetPlaneSourcesManager({
   const [scopeCidrs, setScopeCidrs] = React.useState("");
   const [scopeStatus, setScopeStatus] = React.useState("active");
   const [scopeSaving, setScopeSaving] = React.useState(false);
+  const [reassignScope, setReassignScope] = React.useState<AssetPlaneNetworkScope | null>(null);
+  const [scopeOwnerTarget, setScopeOwnerTarget] = React.useState("");
+  const [scopeOwnerSaving, setScopeOwnerSaving] = React.useState(false);
+  const [availableCompanies, setAvailableCompanies] = React.useState<Company[]>(companies);
+
+  React.useEffect(() => {
+    if (companies.length > 0) {
+      setAvailableCompanies(companies);
+      return;
+    }
+    if (!open || plane !== "intranet") return;
+    let active = true;
+    api
+      .companies()
+      .then((items) => {
+        if (active) setAvailableCompanies(items);
+      })
+      .catch(() => {
+        /* Keep the empty state and surface the failure on submit if needed. */
+      });
+    return () => {
+      active = false;
+    };
+  }, [companies, open, plane]);
 
   const loadSources = React.useCallback(async () => {
     setLoading(true);
@@ -542,6 +570,45 @@ export function AssetPlaneSourcesManager({
     }
   };
 
+  const currentScopeOwnerLabel = React.useMemo(() => {
+    if (ownerScope === "unassigned") return planeText("未归属", "Unassigned");
+    if (ownerScope.startsWith("company:")) {
+      const companyId = Number(ownerScope.slice("company:".length));
+      return availableCompanies.find((company) => company.id === companyId)?.name ?? ownerLabel ?? ownerScope;
+    }
+    return ownerLabel ?? ownerScope;
+  }, [availableCompanies, ownerLabel, ownerScope]);
+
+  const openScopeReassign = (scope: AssetPlaneNetworkScope) => {
+    const firstCompany = availableCompanies[0];
+    const defaultTarget = !ownerScope.startsWith("company:") && firstCompany ? `company:${firstCompany.id}` : "";
+    setScopeOwnerTarget(defaultTarget);
+    setReassignScope(scope);
+  };
+
+  const confirmScopeReassign = async () => {
+    if (!reassignScope || !scopeOwnerTarget || scopeOwnerSaving) return;
+    if (scopeOwnerTarget === ownerScope) {
+      setReassignScope(null);
+      return;
+    }
+    setScopeOwnerSaving(true);
+    try {
+      await api.assetPlaneNetworkScopeReassignOwner(plane, ownerScope, reassignScope.id, scopeOwnerTarget);
+      toast.success(planeText("网段归属已更新", "Network scope owner updated"));
+      setReassignScope(null);
+      await loadScopes();
+      onChanged?.();
+    } catch (error) {
+      toast.error(
+        planeText("调整网段归属失败：", "Failed to update network scope owner: ") +
+          String((error as Error)?.message ?? error),
+      );
+    } finally {
+      setScopeOwnerSaving(false);
+    }
+  };
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl">
@@ -577,8 +644,12 @@ export function AssetPlaneSourcesManager({
             <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
             <span>
               {planeText(
-                "当前为“全部企业”视图，配置修改需要先选择具体企业或“未归属”。下方仅展示只读汇总。",
-                "This is the all-companies view. Select a specific company or Unassigned to modify sources; the list below is read-only.",
+                plane === "intranet"
+                  ? "内网资产必须归属具体企业。当前视图只读，请先选择企业再配置数据源和网络作用域。"
+                  : "当前为“全部企业”视图，配置修改需要先选择具体企业或“未归属”。下方仅展示只读汇总。",
+                plane === "intranet"
+                  ? "Intranet assets must belong to a specific company. This view is read-only; select a company to configure sources and network scopes."
+                  : "This is the all-companies view. Select a specific company or Unassigned to modify sources; the list below is read-only.",
               )}
             </span>
           </div>
@@ -988,6 +1059,16 @@ export function AssetPlaneSourcesManager({
                           >
                             <PencilIcon className="size-3.5" />
                             {planeText("编辑", "Edit")}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 px-2 text-xs"
+                            disabled={!canManage || scopeOwnerSaving}
+                            onClick={() => openScopeReassign(scope)}
+                          >
+                            <Building2Icon className="size-3.5" />
+                            {planeText("调整归属", "Change owner")}
                           </Button>
                         </div>
                       </div>
@@ -1431,6 +1512,82 @@ export function AssetPlaneSourcesManager({
             <Button onClick={() => void saveScope()} disabled={scopeSaving || !canManage}>
               {scopeSaving && <Loader2Icon className="size-3.5 animate-spin" />}
               {editingScope ? planeText("保存修改", "Save changes") : planeText("创建作用域", "Create scope")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(reassignScope)}
+        onOpenChange={(nextOpen) => {
+          if (!scopeOwnerSaving && !nextOpen) setReassignScope(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{planeText("调整网段归属", "Change network scope owner")}</DialogTitle>
+            <DialogDescription>
+              {planeText(
+                "该网段下的内网主机、地址与关联对象会一起迁移，并写入审计记录。目标归属若已有同名主机会整体拒绝，不会覆盖数据。",
+                "Intranet hosts, addresses and related objects under this scope move together and are audited. If the target already contains the same host, the whole change is refused instead of overwriting data.",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {reassignScope && (
+              <div className="rounded-lg border bg-muted/20 px-3 py-2.5">
+                <div className="font-medium text-sm">{reassignScope.name}</div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {reassignScope.cidrs.map((cidr) => (
+                    <Badge key={cidr} variant="outline" className="font-mono font-normal text-[10px]">
+                      {cidr}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="rounded-lg border bg-muted/20 px-3 py-2 text-sm">
+              <span className="text-muted-foreground">{planeText("当前归属：", "Current owner: ")}</span>
+              <span className="font-medium">{currentScopeOwnerLabel}</span>
+            </div>
+            <div className="space-y-1.5">
+              <span className="text-muted-foreground text-xs">{planeText("目标归属", "Target owner")}</span>
+              <NativeSelect
+                className="w-full"
+                value={scopeOwnerTarget}
+                onChange={(event) => setScopeOwnerTarget(event.target.value)}
+              >
+                {availableCompanies
+                  .filter((company) => `company:${company.id}` !== ownerScope)
+                  .map((company) => (
+                    <NativeSelectOption key={company.id} value={`company:${company.id}`}>
+                      {company.name}
+                    </NativeSelectOption>
+                  ))}
+              </NativeSelect>
+            </div>
+            {ownerScope === "unassigned" && availableCompanies.length === 0 && (
+              <p className="text-amber-600 text-xs dark:text-amber-400">
+                {planeText("还没有可归属的企业，请先创建企业。", "No companies exist yet. Create a company first.")}
+              </p>
+            )}
+            <p className="rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-amber-800 text-xs leading-relaxed dark:text-amber-300">
+              {planeText(
+                "如该网段仍被扫描计划或运行中的扫描作业引用，需要先解除绑定后再调整归属。",
+                "If this scope is still used by scan schedules or active jobs, detach those bindings before changing ownership.",
+              )}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={scopeOwnerSaving} onClick={() => setReassignScope(null)}>
+              {planeText("取消", "Cancel")}
+            </Button>
+            <Button
+              disabled={scopeOwnerSaving || !scopeOwnerTarget || scopeOwnerTarget === ownerScope}
+              onClick={() => void confirmScopeReassign()}
+            >
+              {scopeOwnerSaving && <Loader2Icon className="size-3.5 animate-spin" />}
+              {scopeOwnerSaving ? planeText("处理中…", "Updating…") : planeText("确认调整", "Update owner")}
             </Button>
           </DialogFooter>
         </DialogContent>

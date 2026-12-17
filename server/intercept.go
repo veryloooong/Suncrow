@@ -409,13 +409,14 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "decision must be allowed or denied")
 		return
 	}
-	if err := s.rejectAccessSelfApproval(id, s.approver(r)); err != nil {
+	actor := s.approvalActor(r, clientIP(r, s.trustedProxies))
+	if err := s.rejectAccessSelfApproval(id, actor.Username); err != nil {
 		writeErr(w, 403, err.Error())
 		return
 	}
 	// On a target request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
-	if err := s.m.interceptor.Decide(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
+	if err := s.m.interceptor.DecideWithActor(id, req.Decision == "allowed", actor); err != nil {
 		if errors.Is(err, intercept.ErrAlreadyDecided) {
 			writeErr(w, 409, err.Error())
 			return
@@ -484,14 +485,15 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 			ids = append(ids, id)
 		}
 	}
-	approver, addr := s.approver(r), clientIP(r, s.trustedProxies)
+	actor := s.approvalActor(r, clientIP(r, s.trustedProxies))
+	approver := actor.Username
 	results := make([]batchDecideResult, 0, len(ids))
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
 		if err := s.rejectAccessSelfApproval(id, approver); err != nil {
 			res.OK, res.Error = false, err.Error()
-		} else if err := s.m.interceptor.Decide(id, req.Decision == "allowed", approver, addr); err != nil {
+		} else if err := s.m.interceptor.DecideWithActor(id, req.Decision == "allowed", actor); err != nil {
 			res.OK, res.Error = false, err.Error()
 		} else {
 			decided++

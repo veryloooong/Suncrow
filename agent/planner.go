@@ -523,9 +523,17 @@ Task goal: {{.Goal}}
 
 No duplicates, no padding; but when the goal is unmet and there are uncovered, deeper plays, dispatch them. Concise, focused, efficient.`
 
-func plannerSystem(goal, dataDir, workDir string) string {
+func plannerSystem(goal, dataDir, workDir string, priorityAvailability ...bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock()
+	priorityRule := ""
+	if len(priorityAvailability) > 0 && priorityAvailability[0] {
+		priorityRule = `
+
+[Code-owned asset-priority decision gate]
+
+After choosing a candidate from the queue, call record_priority_decision with decision=selected and the concrete reason/action before add_intent. When you deliberately defer a returned candidate that was a plausible next step, record decision=skipped with the goal, evidence, coverage, or budget reason. For a justified target outside the queue, first obtain its scoped score/explanation when available and record decision=outside_queue with the reason. These audit records preserve the score snapshot; they do not grant authorization or execute work.`
+	}
+	return body + priorityRule + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock()
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -645,7 +653,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir) + frameLessonsBlock(p.lessonsBlock)
+	sysBody := plannerSystem(goal, p.workDir, taskDir, as != nil) + frameLessonsBlock(p.lessonsBlock)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)

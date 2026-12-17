@@ -1159,6 +1159,15 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // both values go to the pin: a human decision is the only thing that creates a
 // pin.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
+	return i.DecideWithActor(pendingID, allowed, db.ApprovalActor{
+		Username: approver,
+		Source:   remoteAddr,
+	})
+}
+
+// DecideWithActor is Decide with the numeric Suncrow user id of the human
+// behind the decision. Older callers keep using Decide above.
+func (i *Interceptor) DecideWithActor(pendingID int64, allowed bool, actor db.ApprovalActor) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1179,9 +1188,9 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 				return err
 			}
 		}
-		_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+		_, resolved, err = i.db.ResolveTargetRequestWithActor(pendingID, allowed, actor, addrs)
 	} else {
-		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
+		resolved, err = i.db.ResolveInterceptByActor(pendingID, status, action, reason, "human", actor)
 	}
 	if errors.Is(err, db.ErrTargetGateDisabled) {
 		// The click was turned into a system denial (no pin, no approver):

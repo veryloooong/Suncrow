@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
@@ -102,6 +104,63 @@ func stripFindingReportZHWrapper(text string) string {
 	return out
 }
 
+type findingReportZHResult struct {
+	reportZH string
+	status   int
+	err      error
+}
+
+type findingReportZHCall struct {
+	done   chan struct{}
+	result findingReportZHResult
+}
+
+var findingReportZHFlights sync.Map // "server-pointer:key" -> *findingReportZHCall
+
+func findingReportZHKey(id int64, report string) string {
+	sum := sha256.Sum256([]byte(report))
+	return fmt.Sprintf("%d:%x", id, sum)
+}
+
+func findingReportZHFlightKey(s *Server, key string) string {
+	return fmt.Sprintf("%p:%s", s, key)
+}
+
+// coalesceFindingReportZH makes concurrent requests for the same finding and
+// exact report revision share one provider call. The leader runs with its own
+// timeout so one disconnecting viewer does not abort a result other viewers can
+// use; each waiter still respects its own request cancellation.
+func (s *Server) coalesceFindingReportZH(
+	ctx context.Context,
+	key string,
+	run func() findingReportZHResult,
+) findingReportZHResult {
+	call := &findingReportZHCall{done: make(chan struct{})}
+	flightKey := findingReportZHFlightKey(s, key)
+	actual, loaded := findingReportZHFlights.LoadOrStore(flightKey, call)
+	if loaded {
+		call = actual.(*findingReportZHCall)
+		select {
+		case <-call.done:
+			return call.result
+		case <-ctx.Done():
+			return findingReportZHResult{status: http.StatusRequestTimeout, err: ctx.Err()}
+		}
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			call.result = findingReportZHResult{status: http.StatusInternalServerError, err: fmt.Errorf("translate finding report: %v", recovered)}
+			findingReportZHFlights.Delete(flightKey)
+			close(call.done)
+			panic(recovered)
+		}
+		findingReportZHFlights.Delete(flightKey)
+		close(call.done)
+	}()
+	call.result = run()
+	return call.result
+}
+
 // ensureFindingReportZH returns the cached Chinese report, generating and
 // caching it on first use. report_zh is compare-and-set against the exact
 // English body that was translated, so a concurrent report rewrite cannot leave
@@ -129,39 +188,68 @@ func (s *Server) ensureFindingReportZH(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"report_zh": finding.ReportZH})
 		return
 	}
-	provider, _, ok := s.globalProvider()
-	if !ok {
-		writeErr(w, 503, "no active LLM profile is available to generate the Chinese report")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), findingReportZHMaxTimeout)
-	defer cancel()
-	translated, err := translateFindingReport(ctx, provider, finding.Report)
-	if err != nil {
-		writeErr(w, 502, fmt.Sprintf("failed to generate the Chinese report: %v", err))
-		return
-	}
-	n, err := s.m.pg.SetFindingReportZHIfReport(id, finding.Report, translated)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if n == 0 {
+
+	key := findingReportZHKey(id, finding.Report)
+	result := s.coalesceFindingReportZH(r.Context(), key, func() findingReportZHResult {
+		// A previous flight can have populated the cache between the initial
+		// read and joining the flight map. Recheck under the coalesced call.
 		current, loadErr := s.m.pg.GetFinding(id)
 		if loadErr != nil {
-			writeErr(w, 500, loadErr.Error())
-			return
+			return findingReportZHResult{status: http.StatusInternalServerError, err: loadErr}
 		}
 		if current == nil {
-			writeErr(w, 404, "finding not found")
-			return
+			return findingReportZHResult{status: http.StatusNotFound, err: errors.New("finding not found")}
 		}
 		if strings.TrimSpace(current.ReportZH) != "" {
-			writeJSON(w, 200, map[string]string{"report_zh": current.ReportZH})
-			return
+			return findingReportZHResult{reportZH: current.ReportZH}
 		}
-		writeErr(w, 409, "the detailed report changed while its translation was being generated; retry")
+		if current.Report != finding.Report {
+			return findingReportZHResult{
+				status: http.StatusConflict,
+				err:    errors.New("the detailed report changed while its translation was being generated; retry"),
+			}
+		}
+		provider, _, ok := s.globalProvider()
+		if !ok {
+			return findingReportZHResult{
+				status: http.StatusServiceUnavailable,
+				err:    errors.New("no active LLM profile is available to generate the Chinese report"),
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), findingReportZHMaxTimeout)
+		defer cancel()
+		translated, translateErr := translateFindingReport(ctx, provider, finding.Report)
+		if translateErr != nil {
+			return findingReportZHResult{
+				status: http.StatusBadGateway,
+				err:    fmt.Errorf("failed to generate the Chinese report: %v", translateErr),
+			}
+		}
+		n, saveErr := s.m.pg.SetFindingReportZHIfReport(id, finding.Report, translated)
+		if saveErr != nil {
+			return findingReportZHResult{status: http.StatusInternalServerError, err: saveErr}
+		}
+		if n == 0 {
+			current, loadErr = s.m.pg.GetFinding(id)
+			if loadErr != nil {
+				return findingReportZHResult{status: http.StatusInternalServerError, err: loadErr}
+			}
+			if current == nil {
+				return findingReportZHResult{status: http.StatusNotFound, err: errors.New("finding not found")}
+			}
+			if strings.TrimSpace(current.ReportZH) != "" {
+				return findingReportZHResult{reportZH: current.ReportZH}
+			}
+			return findingReportZHResult{
+				status: http.StatusConflict,
+				err:    errors.New("the detailed report changed while its translation was being generated; retry"),
+			}
+		}
+		return findingReportZHResult{reportZH: translated}
+	})
+	if result.err != nil {
+		writeErr(w, result.status, result.err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]string{"report_zh": translated})
+	writeJSON(w, 200, map[string]string{"report_zh": result.reportZH})
 }

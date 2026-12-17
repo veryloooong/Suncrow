@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,4 +193,309 @@ func TestSliverTLSConfigVerification(t *testing.T) {
 			t.Fatal("verify accepted a certificate from another CA")
 		}
 	})
+}
+
+func TestJobProtocol(t *testing.T) {
+	tests := []struct {
+		name string
+		job  *clientpb.Job
+		want string
+	}{
+		{name: "nil", job: nil, want: ""},
+		{name: "name wins when protocol", job: &clientpb.Job{Name: " HTTPS ", Protocol: "tcp"}, want: "https"},
+		{name: "protocol fallback", job: &clientpb.Job{Name: "prod-listener", Protocol: " MTLS "}, want: "mtls"},
+		{name: "empty", job: &clientpb.Job{}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := jobProtocol(tt.job); got != tt.want {
+				t.Fatalf("jobProtocol() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHTTPListenerRequestOTPDefault(t *testing.T) {
+	spec, err := normalizeListenerSpec(listenerSpec{
+		Protocol:          "HTTPS",
+		Host:              "0.0.0.0",
+		Domain:            "C2.Example.Test.",
+		LongPollTimeoutMS: 2500,
+		LongPollJitterMS:  500,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httpListenerRequest(spec, true)
+	if !req.GetSecure() || !req.GetEnforceOTP() {
+		t.Fatalf("secure=%v enforce_otp=%v, want true/true", req.GetSecure(), req.GetEnforceOTP())
+	}
+	if req.GetDomain() != "c2.example.test" || req.GetPort() != 443 {
+		t.Fatalf("domain=%q port=%d", req.GetDomain(), req.GetPort())
+	}
+	if req.GetLongPollTimeout() != int64(2500*time.Millisecond) ||
+		req.GetLongPollJitter() != int64(500*time.Millisecond) {
+		t.Fatalf("long-poll timeout=%v jitter=%v", req.GetLongPollTimeout(), req.GetLongPollJitter())
+	}
+
+	spec.DisableOTP = true
+	if httpListenerRequest(spec, false).GetEnforceOTP() {
+		t.Fatal("DisableOTP did not clear EnforceOTP")
+	}
+}
+
+func TestNormalizeListenerSpec(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       listenerSpec
+		wantPort int
+		wantN    int
+		wantK    int
+		wantErr  string
+	}{
+		{
+			name:     "mtls default",
+			in:       listenerSpec{Protocol: " MTLS ", Host: " 10.0.0.5 "},
+			wantPort: 4444,
+		},
+		{
+			name:     "http default",
+			in:       listenerSpec{Protocol: "http", Domains: []string{"C2.Example.Test.", "c2.example.test"}, Domain: "c2.example.test"},
+			wantPort: 80,
+		},
+		{
+			name:     "https default acme",
+			in:       listenerSpec{Protocol: "https", Domain: "c2.example.test", ACME: true},
+			wantPort: 443,
+		},
+		{
+			name:     "dns default",
+			in:       listenerSpec{Protocol: "dns", Domains: []string{"c2.example.test", "cdn.example.test"}},
+			wantPort: 53,
+		},
+		{
+			name:     "wg defaults",
+			in:       listenerSpec{Protocol: "wg", Host: "10.0.0.5"},
+			wantPort: 53,
+			wantN:    8888,
+			wantK:    1337,
+		},
+		{
+			name:    "wg equal ports",
+			in:      listenerSpec{Protocol: "wg", WGNPort: 9000, WGKeyPort: 9000},
+			wantErr: "must be different",
+		},
+		{
+			name:    "wg port out of range",
+			in:      listenerSpec{Protocol: "wg", WGNPort: 70000},
+			wantErr: "between 1 and 65535",
+		},
+		{
+			name:    "https acme only",
+			in:      listenerSpec{Protocol: "http", ACME: true},
+			wantErr: "ACME is only valid for https",
+		},
+		{
+			name:    "dns requires domain",
+			in:      listenerSpec{Protocol: "dns"},
+			wantErr: "requires at least one domain",
+		},
+		{
+			name:    "mtls rejects domain",
+			in:      listenerSpec{Protocol: "mtls", Domain: "c2.example.test"},
+			wantErr: "domains are only valid",
+		},
+		{
+			name:    "invalid host",
+			in:      listenerSpec{Protocol: "http", Host: "http://c2.example.test"},
+			wantErr: "invalid characters",
+		},
+		{
+			name:    "unsupported protocol",
+			in:      listenerSpec{Protocol: "smb"},
+			wantErr: "unsupported listener protocol",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := normalizeListenerSpec(tt.in)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("normalizeListenerSpec() error = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("normalizeListenerSpec() error = %v", err)
+			}
+			if got.Port != tt.wantPort || got.WGNPort != tt.wantN || got.WGKeyPort != tt.wantK {
+				t.Fatalf("normalized = %+v, want port=%d nport=%d keyport=%d", got, tt.wantPort, tt.wantN, tt.wantK)
+			}
+		})
+	}
+}
+
+func TestNormalizePayloadSpec(t *testing.T) {
+	tests := []struct {
+		name         string
+		in           payloadSpec
+		wantBeacon   bool
+		wantInterval int
+		wantJitter   int
+		wantN        int
+		wantK        int
+		wantErr      string
+	}{
+		{
+			name:         "beacon defaults",
+			in:           payloadSpec{Name: "edge-01", OS: "Linux", Arch: "AMD64", IsBeacon: true, C2URL: "https://c2.example.test:443"},
+			wantBeacon:   true,
+			wantInterval: 60,
+		},
+		{
+			name:       "interactive clears timing",
+			in:         payloadSpec{Name: "edge-02", OS: "windows", Arch: "amd64", IsBeacon: false, BeaconIntervalSeconds: 30, BeaconJitterPercent: 20, C2URL: "mtls://10.0.0.5:4444"},
+			wantBeacon: false,
+		},
+		{
+			name:         "wg defaults",
+			in:           payloadSpec{Name: "wg-01", OS: "linux", Arch: "arm64", IsBeacon: true, C2URL: "wg://10.0.0.5:53"},
+			wantBeacon:   true,
+			wantInterval: 60,
+			wantN:        8888,
+			wantK:        1337,
+		},
+		{
+			name:    "reserved peer ip",
+			in:      payloadSpec{Name: "wg-02", OS: "linux", Arch: "amd64", IsBeacon: true, C2URL: "wg://10.0.0.5:53", WGPeerTunIP: "100.64.0.1"},
+			wantErr: "100.64.0.1",
+		},
+		{
+			name:    "wg equal ports",
+			in:      payloadSpec{Name: "wg-03", OS: "linux", Arch: "amd64", IsBeacon: true, C2URL: "wg://10.0.0.5:53", WGNPort: 9000, WGKeyPort: 9000},
+			wantErr: "distinct ports",
+		},
+		{
+			name:    "wildcard url",
+			in:      payloadSpec{Name: "bad-url", OS: "linux", Arch: "amd64", IsBeacon: true, C2URL: "https://0.0.0.0:443"},
+			wantErr: "wildcard/unspecified",
+		},
+		{
+			name:    "invalid name",
+			in:      payloadSpec{Name: "../bad", OS: "linux", Arch: "amd64", IsBeacon: true, C2URL: "https://c2.example.test"},
+			wantErr: "payload name",
+		},
+		{
+			name:    "invalid format",
+			in:      payloadSpec{Name: "bad-format", OS: "linux", Arch: "amd64", Format: "iso", IsBeacon: true, C2URL: "https://c2.example.test"},
+			wantErr: "payload format",
+		},
+		{
+			name:    "jitter out of range",
+			in:      payloadSpec{Name: "bad-jitter", OS: "linux", Arch: "amd64", IsBeacon: true, BeaconJitterPercent: 101, C2URL: "https://c2.example.test"},
+			wantErr: "beacon_jitter_percent",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := normalizePayloadSpec(tt.in)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("normalizePayloadSpec() error = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("normalizePayloadSpec() error = %v", err)
+			}
+			if got.IsBeacon != tt.wantBeacon || got.BeaconIntervalSeconds != tt.wantInterval ||
+				got.BeaconJitterPercent != tt.wantJitter || got.WGNPort != tt.wantN || got.WGKeyPort != tt.wantK {
+				t.Fatalf("normalized = %+v", got)
+			}
+		})
+	}
+}
+
+func TestBuildImplantConfig(t *testing.T) {
+	tests := []struct {
+		name        string
+		in          payloadSpec
+		wantInclude func(*clientpb.ImplantConfig) bool
+		wantFormat  clientpb.OutputFormat
+		wantFlag    func(*clientpb.ImplantConfig) bool
+	}{
+		{
+			name: "http beacon",
+			in:   payloadSpec{Name: "http-beacon", OS: "windows", Arch: "amd64", Format: "executable", IsBeacon: true, BeaconIntervalSeconds: 90, BeaconJitterPercent: 20, C2URL: "https://c2.example.test:443"},
+			wantInclude: func(c *clientpb.ImplantConfig) bool {
+				return c.GetIncludeHTTP() && !c.GetIncludeMTLS() && !c.GetIncludeDNS() && !c.GetIncludeWG()
+			},
+			wantFormat: clientpb.OutputFormat_EXECUTABLE,
+			wantFlag: func(c *clientpb.ImplantConfig) bool {
+				return c.GetIsBeacon() && !c.GetIsSharedLib() && !c.GetIsService() && !c.GetIsShellcode()
+			},
+		},
+		{
+			name:        "https shellcode",
+			in:          payloadSpec{Name: "https-sc", OS: "linux", Arch: "arm64", Format: "shellcode", IsBeacon: false, C2URL: "https://c2.example.test:443"},
+			wantInclude: func(c *clientpb.ImplantConfig) bool { return c.GetIncludeHTTP() },
+			wantFormat:  clientpb.OutputFormat_SHELLCODE,
+			wantFlag:    func(c *clientpb.ImplantConfig) bool { return c.GetIsShellcode() && !c.GetIsBeacon() },
+		},
+		{
+			name:        "mtls shared lib",
+			in:          payloadSpec{Name: "mtls-lib", OS: "linux", Arch: "amd64", Format: "shared_lib", IsBeacon: true, C2URL: "mtls://c2.example.test:4444"},
+			wantInclude: func(c *clientpb.ImplantConfig) bool { return c.GetIncludeMTLS() && !c.GetIncludeHTTP() },
+			wantFormat:  clientpb.OutputFormat_SHARED_LIB,
+			wantFlag:    func(c *clientpb.ImplantConfig) bool { return c.GetIsSharedLib() && !c.GetIsService() },
+		},
+		{
+			name:        "dns service",
+			in:          payloadSpec{Name: "dns-svc", OS: "windows", Arch: "amd64", Format: "service", IsBeacon: true, C2URL: "dns://c2.example.test"},
+			wantInclude: func(c *clientpb.ImplantConfig) bool { return c.GetIncludeDNS() && !c.GetIncludeHTTP() },
+			wantFormat:  clientpb.OutputFormat_SERVICE,
+			wantFlag:    func(c *clientpb.ImplantConfig) bool { return c.GetIsService() },
+		},
+		{
+			name: "wg beacon",
+			in:   payloadSpec{Name: "wg-01", OS: "linux", Arch: "amd64", IsBeacon: true, C2URL: "wg://10.0.0.5:53", WGPeerTunIP: "100.64.0.10"},
+			wantInclude: func(c *clientpb.ImplantConfig) bool {
+				return c.GetIncludeWG() && c.GetWGTcpCommsPort() == 8888 && c.GetWGKeyExchangePort() == 1337
+			},
+			wantFormat: clientpb.OutputFormat_EXECUTABLE,
+			wantFlag:   func(c *clientpb.ImplantConfig) bool { return c.GetWGPeerTunIP() == "100.64.0.10" },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			normalized, cfg, err := buildImplantConfig(tt.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if normalized.Name != tt.in.Name || normalized.OS != strings.ToLower(tt.in.OS) || normalized.Arch != strings.ToLower(tt.in.Arch) {
+				t.Fatalf("normalized = %+v", normalized)
+			}
+			if cfg.GetGOOS() != normalized.OS || cfg.GetGOARCH() != normalized.Arch {
+				t.Fatalf("GOOS/GOARCH = %s/%s", cfg.GetGOOS(), cfg.GetGOARCH())
+			}
+			if cfg.GetFormat() != tt.wantFormat {
+				t.Fatalf("format = %v, want %v", cfg.GetFormat(), tt.wantFormat)
+			}
+			if !tt.wantInclude(cfg) || !tt.wantFlag(cfg) {
+				t.Fatalf("config flags = %+v", cfg)
+			}
+			if len(cfg.GetC2()) != 1 || cfg.GetC2()[0].GetURL() != normalized.C2URL {
+				t.Fatalf("C2 = %+v, want %q", cfg.GetC2(), normalized.C2URL)
+			}
+			if normalized.IsBeacon {
+				interval := time.Duration(normalized.BeaconIntervalSeconds) * time.Second
+				jitter := interval * time.Duration(normalized.BeaconJitterPercent) / 100
+				if cfg.GetBeaconInterval() != int64(interval) || cfg.GetBeaconJitter() != int64(jitter) {
+					t.Fatalf("beacon interval/jitter = %d/%d", cfg.GetBeaconInterval(), cfg.GetBeaconJitter())
+				}
+			} else if cfg.GetBeaconInterval() != 0 || cfg.GetBeaconJitter() != 0 {
+				t.Fatalf("interactive config has timing = %d/%d", cfg.GetBeaconInterval(), cfg.GetBeaconJitter())
+			}
+		})
+	}
 }

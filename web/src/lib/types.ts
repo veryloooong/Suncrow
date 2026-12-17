@@ -3,12 +3,19 @@
 
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
+export type TaskCategoryMode = "auto" | "manual" | "none";
+export type TaskCategorySource = "auto" | "manual" | "agent" | "uncategorized";
 
 export interface Task {
   id: string;
   name?: string; // optional task name; empty/absent = untitled, display falls back to the description
   category_id?: number;
   category_name?: string;
+  category_source?: TaskCategorySource;
+  category_confidence?: number;
+  category_reason?: string;
+  category_classifier_version?: string;
+  category_classified_at?: string;
   pinned?: boolean;
   pinned_at?: string | null;
   description: string;
@@ -73,6 +80,9 @@ export interface TaskPlanning {
 export interface TaskCategory {
   id: number;
   name: string;
+  system_key?: string;
+  is_system?: boolean;
+  sort_order?: number;
   task_count: number;
   created_at: string;
   updated_at: string;
@@ -314,6 +324,64 @@ export interface Asset {
   task_source_node_id?: number;
   quality?: "ok" | "suspicious";
   quality_reason?: string;
+}
+
+export interface AssetPriorityEntry {
+  score_id: number;
+  asset_id: number;
+  label?: string;
+  asset_type?: string;
+  entry_kind: string;
+  entry_key: string;
+  priority_score: number | null;
+  priority_band: "critical" | "high" | "normal" | "low" | "insufficient_data" | string;
+  confidence: number | null;
+  profile_completeness: number | null;
+  profile_status: string;
+  score_status: string;
+  components: unknown;
+  reasons: unknown;
+  business_impact?: AssetPriorityBusinessImpact | null;
+  missing_data: unknown;
+  model_version: string;
+  profile_model_version: string;
+  evidence_updated_at?: string | null;
+  scored_at: string;
+}
+
+export interface AssetPriorityHistoryEntry {
+  history_id: number;
+  score_id: number;
+  trigger_reason: string;
+  snapshot: unknown;
+  created_at: string;
+}
+
+export interface AssetPriorityBusinessImpact {
+  score_id: number;
+  rating: number;
+  rationale: string;
+  actor_name: string;
+  updated_at: string;
+}
+
+export interface AssetPriorityBusinessImpactHistoryEntry {
+  history_id: number;
+  score_id: number;
+  rating: number;
+  rationale: string;
+  actor_name: string;
+  created_at: string;
+}
+
+export interface AssetPriorityDecision {
+  decision_id: number;
+  score_id: number;
+  decision: "selected" | "skipped" | "outside_queue";
+  reason: string;
+  action_id?: string;
+  snapshot: unknown;
+  created_at: string;
 }
 
 export type AssetCompletionState = "pending" | "queued" | "running" | "done" | "skipped" | "failed";
@@ -1057,6 +1125,12 @@ export interface ProxyEnrollmentCommand {
   setup_command_windows: string;
   binary_path_linux: string;
   binary_path_windows: string;
+  direct_download_command_linux?: string;
+  direct_run_command_linux?: string;
+  direct_download_command_windows?: string;
+  direct_run_command_windows?: string;
+  direct_binary_linux?: string;
+  direct_binary_windows?: string;
   auto_download_linux?: boolean;
   auto_download_windows?: boolean;
 }
@@ -2911,6 +2985,19 @@ export interface ChatBridge {
   updated_at?: string;
 }
 
+export interface ChatBridgeUserLink {
+  chat_user_id: string;
+  in_allowlist: boolean;
+  user_id?: number;
+  username?: string;
+  display_name?: string;
+  role?: UserRole;
+  user_disabled?: boolean;
+  can_approve: boolean;
+  linked_by?: number;
+  created_at?: string;
+}
+
 // ---- shared browser (Function → Browser; server/sharedbrowser.go) ----
 export interface SharedBrowserTab {
   id: string;
@@ -4116,10 +4203,75 @@ export interface C2Listener {
   port?: number;
   domains: string[];
   profile_name?: string;
-  status: "online" | "stale" | string;
+  host?: string;
+  label?: string;
+  status: "online" | "stale" | "stopped" | string;
+  started_by?: string;
+  stopped_by?: string;
+  stopped_at?: string;
+  spec?: Record<string, unknown>;
   first_seen_at: string;
   last_seen_at: string;
   last_synced_at: string;
+}
+
+export interface C2ListenerInput {
+  protocol: string;
+  host?: string;
+  label?: string;
+  port?: number;
+  domain?: string;
+  domains?: string[];
+  acme?: boolean;
+  disable_otp?: boolean;
+  long_poll_timeout_ms?: number;
+  long_poll_jitter_ms?: number;
+  wg_n_port?: number;
+  wg_key_port?: number;
+}
+
+export interface C2Payload {
+  id: number;
+  company_id: number;
+  company_name?: string;
+  provider_id: number;
+  provider_name?: string;
+  listener_id?: number;
+  listener_label?: string;
+  name: string;
+  implant_build_id: string;
+  filename: string;
+  format: string;
+  os: string;
+  arch: string;
+  is_beacon: boolean;
+  beacon_interval_seconds: number;
+  beacon_jitter_percent: number;
+  c2_url: string;
+  size_bytes: number;
+  sha256: string;
+  config?: Record<string, unknown>;
+  created_by: string;
+  created_by_user_id?: number;
+  source: "human" | "ai" | string;
+  task_id?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface C2PayloadInput {
+  listener_id?: number;
+  name: string;
+  os: string;
+  arch: string;
+  format?: string;
+  is_beacon: boolean;
+  beacon_interval_seconds?: number;
+  beacon_jitter_percent?: number;
+  c2_url?: string;
+  wg_n_port?: number;
+  wg_key_port?: number;
+  wg_peer_tun_ip?: string;
 }
 
 export interface C2SyncSummary {

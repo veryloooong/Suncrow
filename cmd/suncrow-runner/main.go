@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -76,8 +77,21 @@ func buildBackend() (sandbox.Backend, error) {
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
-		log.Printf("[runner] backend=docker socket=%s", sock)
-		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+		taskPool := envOr(sandbox.EnvTaskSubnetPool, sandbox.DefaultTaskSubnetPool)
+		taskBits := sandbox.DefaultTaskSubnetBits
+		if !strings.EqualFold(taskPool, "off") {
+			if raw := strings.TrimSpace(os.Getenv(sandbox.EnvTaskSubnetBits)); raw != "" {
+				n, err := strconv.Atoi(raw)
+				if err != nil {
+					return nil, fmt.Errorf("invalid %s=%q: %w", sandbox.EnvTaskSubnetBits, raw, err)
+				}
+				if n <= 0 {
+					return nil, fmt.Errorf("invalid %s=%q: must be a positive prefix length", sandbox.EnvTaskSubnetBits, raw)
+				}
+				taskBits = n
+			}
+		}
+		backend, err := sandbox.NewDockerBackendChecked(sandbox.DockerConfig{
 			SocketPath:        sock,
 			WorkerImage:       workerImage,
 			ProxyImage:        proxyImage,
@@ -88,7 +102,14 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("SUNCROW_TASK_DNS")),
-		}), nil
+			TaskSubnetPool:    taskPool,
+			TaskSubnetBits:    taskBits,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("docker task network config: %w", err)
+		}
+		log.Printf("[runner] backend=docker socket=%s task_subnet_pool=%s/%d", sock, taskPool, taskBits)
+		return backend, nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
 		if err != nil {
@@ -173,6 +194,7 @@ func runRunnerServer() {
 	} else {
 		log.Printf("[runner] recovered %d managed task container(s) by label", n)
 	}
+	startOrphanNetworkSweeper(ctx, backend, "runner")
 
 	rs, err := sandbox.NewRunnerServer(token, version, backend)
 	if err != nil {
@@ -331,7 +353,42 @@ func linkWorkerRunner(ctx context.Context, dataDir string) (http.Handler, error)
 	if err := runner.EnableExecSpool(filepath.Join(dataDir, "exec-spool"), 0, 0); err != nil {
 		return nil, fmt.Errorf("exec spool: %w", err)
 	}
+	startOrphanNetworkSweeper(ctx, backend, "agent")
 	return runner.Handler(), nil
+}
+
+const orphanNetworkSweepInterval = 5 * time.Minute
+
+func startOrphanNetworkSweeper(ctx context.Context, backend sandbox.Backend, logPrefix string) {
+	sweeper, ok := backend.(sandbox.OrphanNetworkSweeper)
+	if !ok {
+		return
+	}
+	sweep := func() {
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		count, err := sweeper.SweepOrphanNetworks(sctx)
+		if err != nil {
+			log.Printf("[%s] orphan task network sweep: %v", logPrefix, err)
+			return
+		}
+		if count > 0 {
+			log.Printf("[%s] removed %d orphan task network(s)", logPrefix, count)
+		}
+	}
+	sweep()
+	go func() {
+		ticker := time.NewTicker(orphanNetworkSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sweep()
+			}
+		}
+	}()
 }
 
 func defaultAgentDataDir() string {

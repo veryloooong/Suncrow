@@ -30,11 +30,9 @@ func findingNodes(t *testing.T, ts *ToolSet) []*db.Node {
 	return nodes
 }
 
-// The suppression answer tells the agent to register a genuinely distinct defect
-// again — that advice is unactionable unless a retry can bypass the check. This
-// walks the whole path: suppress, then override, and checks the answer names the
-// NODE id update_finding_report needs, not only the findings-table id.
-func TestReportFindingForceRegisterOverridesSuppression(t *testing.T) {
+// A triage duplicate suggestion retains the observation and links it to the
+// canonical row; force_register then keeps a genuinely distinct defect independent.
+func TestReportFindingForceRegisterOverridesDuplicateLink(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
 	task, err := d.CreateTaskWithOptions("triage override", "exercise the duplicate override", db.TaskCreateOptions{})
@@ -62,30 +60,29 @@ func TestReportFindingForceRegisterOverridesSuppression(t *testing.T) {
 	ts.SetTriageClient(dupTriageClient{target: fid})
 	res := callGuardTool(t, ts.addFinding(), body)
 	if res.IsError {
-		t.Fatalf("suppressed report_finding returned an error: %s", res.Flatten())
+		t.Fatalf("duplicate report_finding returned an error: %s", res.Flatten())
 	}
 	text := res.Flatten()
-	if !strings.Contains(text, "duplicate_not_registered") {
-		t.Fatalf("second call was not suppressed: %s", text)
+	if !strings.Contains(text, `"duplicate_of":"`+strconv.FormatInt(fid, 10)+`"`) {
+		t.Fatalf("second observation was not linked to the canonical finding: %s", text)
 	}
 	// The caller must be able to act on the answer: both ids, and the node id is
 	// the one update_finding_report takes.
 	var ans struct {
-		DuplicateOfFindingID int64 `json:"duplicate_of_finding_id"`
-		DuplicateOfNodeID    int64 `json:"duplicate_of_finding_node_id"`
+		DuplicateOf int64 `json:"duplicate_of,string"`
 	}
 	payload := text[strings.Index(text, "{"):]
 	if err := json.Unmarshal([]byte(payload), &ans); err != nil {
-		t.Fatalf("suppression answer is not JSON: %v (%s)", err, text)
+		t.Fatalf("duplicate finding answer is not JSON: %v (%s)", err, text)
 	}
-	if ans.DuplicateOfFindingID != fid || ans.DuplicateOfNodeID != nid {
-		t.Fatalf("answer ids = finding %d / node %d, want %d / %d", ans.DuplicateOfFindingID, ans.DuplicateOfNodeID, fid, nid)
+	if ans.DuplicateOf != fid {
+		t.Fatalf("duplicate_of = %d, want canonical finding %d", ans.DuplicateOf, fid)
 	}
-	if !strings.Contains(text, "finding_id="+strconv.FormatInt(nid, 10)) {
-		t.Fatalf("answer does not point at the node id: %s", text)
+	if !strings.Contains(text, "linked to canonical finding "+strconv.FormatInt(fid, 10)) {
+		t.Fatalf("answer does not explain the canonical link: %s", text)
 	}
-	if got := len(findingNodes(t, ts)); got != 1 {
-		t.Fatalf("findings after suppression = %d, want 1", got)
+	if got := len(findingNodes(t, ts)); got != 2 {
+		t.Fatalf("rows after repeated observation = %d, want 2", got)
 	}
 
 	// force_register is the way out: the same call now registers.
@@ -95,8 +92,12 @@ func TestReportFindingForceRegisterOverridesSuppression(t *testing.T) {
 	} else if strings.Contains(res.Flatten(), "duplicate_not_registered") {
 		t.Fatalf("force_register was ignored: %s", res.Flatten())
 	}
-	if got := len(findingNodes(t, ts)); got != 2 {
-		t.Fatalf("findings after force_register = %d, want 2", got)
+	if got := len(findingNodes(t, ts)); got != 3 {
+		t.Fatalf("rows after force_register = %d, want 3", got)
+	}
+	var bypass bool
+	if err := d.QueryRow(`SELECT dedup_bypass FROM findings WHERE task_id=$1 ORDER BY id DESC LIMIT 1`, task.ID).Scan(&bypass); err != nil || !bypass {
+		t.Fatalf("force_register row dedup_bypass=%t err=%v", bypass, err)
 	}
 }
 

@@ -168,6 +168,22 @@ func (f *recordingC2Adapter) SyncListeners(context.Context, C2Target) ([]db.C2Li
 	return nil, nil
 }
 
+func (f *recordingC2Adapter) StartListener(context.Context, C2Target, C2ListenerSpec) (db.C2ListenerSnapshot, error) {
+	return db.C2ListenerSnapshot{}, nil
+}
+
+func (f *recordingC2Adapter) StopListener(context.Context, C2Target, string) error {
+	return nil
+}
+
+func (f *recordingC2Adapter) GeneratePayload(context.Context, C2Target, C2PayloadSpec) (C2GeneratedPayload, error) {
+	return C2GeneratedPayload{}, nil
+}
+
+func (f *recordingC2Adapter) DeletePayloadBuild(context.Context, C2Target, string) error {
+	return nil
+}
+
 func (f *recordingC2Adapter) Run(context.Context, C2Target, string, string, string, TaskSpec) (C2RunOutcome, error) {
 	return C2RunOutcome{}, nil
 }

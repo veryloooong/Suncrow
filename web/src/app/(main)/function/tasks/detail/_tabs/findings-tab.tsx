@@ -68,6 +68,11 @@ function Row({
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex min-w-0 items-center gap-2">
               <span className="truncate font-medium">{findingLabel(f)}</span>
+              {f.duplicate_of && f.finding_id && (
+                <Badge variant="secondary" className="shrink-0">
+                  {t("Duplicate of #{id}", { id: f.duplicate_of })}
+                </Badge>
+              )}
               {f.inherited && f.source_task_id && (
                 <Badge variant="outline" className="shrink-0">
                   {t("Source #{id} · read-only", { id: f.source_task_id })}

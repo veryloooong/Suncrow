@@ -24,14 +24,16 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/api-fetch";
 import { findingReturnHref } from "@/lib/navigation";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
 
+import { useFindingReportLanguage } from "../_components/finding-report-language";
+import { FindingReportLanguageToggle } from "../_components/finding-report-language-toggle";
 import {
   FINDING_REPORT_STATES,
   REPORT_STATE_META,
@@ -75,16 +77,28 @@ function FindingDetailInner() {
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "lineage"]);
-  const [reportLang, setReportLang] = React.useState<"en" | "zh">("en");
-  const [reportZh, setReportZh] = React.useState("");
-  const [reportZhLoading, setReportZhLoading] = React.useState(false);
-  const [reportZhError, setReportZhError] = React.useState("");
-  const reportRequestID = React.useRef(id);
-  React.useEffect(() => {
-    reportRequestID.current = id;
-  }, [id]);
+  const {
+    language: preferredReportLanguage,
+    following: reportLanguageFollowsInterface,
+    selectLanguage: selectReportLanguage,
+    followInterface: followReportLanguageInterface,
+  } = useFindingReportLanguage(id);
+  const reportKey = `${id}\n${finding?.report ?? ""}`;
+  const [translationState, setTranslationState] = React.useState({
+    key: "",
+    zh: "",
+    loading: false,
+    error: "",
+  });
+  const translation =
+    translationState.key === reportKey ? translationState : { key: reportKey, zh: "", loading: false, error: "" };
+  const findingRequestID = React.useRef(0);
+  const activeFindingId = React.useRef(id);
+  const translationInflight = React.useRef("");
+  const conflictRetryKey = React.useRef("");
 
   const load = React.useCallback(() => {
+    const requestID = ++findingRequestID.current;
     if (!id) {
       setLoaded(true);
       return;
@@ -92,49 +106,98 @@ function FindingDetailInner() {
     api
       .getFinding(id, contextTaskId || undefined)
       .then((f) => {
+        if (requestID !== findingRequestID.current) return;
         setFinding(f);
-        setReportZh(f.report_zh ?? "");
+        const nextKey = `${id}\n${f.report ?? ""}`;
+        setTranslationState((prev) => {
+          if (prev.key !== nextKey) {
+            return { key: nextKey, zh: f.report_zh ?? "", loading: false, error: "" };
+          }
+          const zh = f.report_zh?.trim() ? f.report_zh : prev.zh;
+          return {
+            ...prev,
+            zh,
+            loading: zh ? false : prev.loading,
+            error: zh ? "" : prev.error,
+          };
+        });
       })
-      .catch(() => setFinding(null))
-      .finally(() => setLoaded(true));
+      .catch(() => {
+        if (requestID === findingRequestID.current) setFinding(null);
+      })
+      .finally(() => {
+        if (requestID === findingRequestID.current) setLoaded(true);
+      });
   }, [contextTaskId, id]);
   React.useEffect(() => {
-    setReportLang("en");
-    setReportZh("");
-    setReportZhLoading(false);
-    setReportZhError("");
+    activeFindingId.current = id;
+    setFinding(null);
+    setLoaded(false);
+    setTranslationState({ key: "", zh: "", loading: false, error: "" });
+    translationInflight.current = "";
+    conflictRetryKey.current = "";
     load();
-  }, [load]);
+  }, [id, load]);
 
   const ensureReportZh = React.useCallback(async () => {
-    if (!id || reportZh || reportZhLoading) return;
-    const requestID = id;
-    setReportZhLoading(true);
-    setReportZhError("");
+    const source = finding?.report ?? "";
+    if (!id || !source.trim() || finding?.report_stale) return;
+    const requestKey = `${id}\n${source}`;
+    if (translationInflight.current === requestKey) return;
+    translationInflight.current = requestKey;
+    setTranslationState({ key: requestKey, zh: "", loading: true, error: "" });
     try {
       const result = await api.ensureFindingReportZH(id);
-      if (reportRequestID.current !== requestID) return;
-      setReportZh(result.report_zh);
-      setFinding((cur) => (cur ? { ...cur, report_zh: result.report_zh } : cur));
-      toast.success(t("Chinese report generated"));
+      if (activeFindingId.current !== id) return;
+      if (conflictRetryKey.current === requestKey) conflictRetryKey.current = "";
+      setTranslationState((prev) =>
+        prev.key === requestKey ? { key: requestKey, zh: result.report_zh, loading: false, error: "" } : prev,
+      );
+      setFinding((cur) => (cur && (cur.report ?? "") === source ? { ...cur, report_zh: result.report_zh } : cur));
     } catch (e) {
-      if (reportRequestID.current !== requestID) return;
-      const message = (e as Error).message;
-      setReportZhError(message);
-      toast.error(t("Failed to generate the Chinese report: {error}", { error: message }));
+      if (e instanceof ApiError && e.status === 409 && conflictRetryKey.current !== requestKey) {
+        conflictRetryKey.current = requestKey;
+        try {
+          const fresh = await api.getFinding(id, contextTaskId || undefined);
+          if (activeFindingId.current !== id) return;
+          if ((fresh.report ?? "") === source && !fresh.report_zh?.trim()) {
+            setTranslationState((prev) =>
+              prev.key === requestKey ? { ...prev, loading: false, error: (e as Error).message } : prev,
+            );
+          } else {
+            const nextKey = `${id}\n${fresh.report ?? ""}`;
+            setFinding(fresh);
+            setTranslationState({
+              key: nextKey,
+              zh: fresh.report_zh ?? "",
+              loading: false,
+              error: "",
+            });
+          }
+        } catch (reloadError) {
+          setTranslationState((prev) =>
+            prev.key === requestKey ? { ...prev, loading: false, error: (reloadError as Error).message } : prev,
+          );
+        }
+        return;
+      }
+      if (activeFindingId.current !== id) return;
+      setTranslationState((prev) =>
+        prev.key === requestKey ? { ...prev, loading: false, error: (e as Error).message } : prev,
+      );
     } finally {
-      if (reportRequestID.current === requestID) setReportZhLoading(false);
+      if (translationInflight.current === requestKey) translationInflight.current = "";
     }
-  }, [id, reportZh, reportZhLoading]);
+  }, [contextTaskId, finding?.report, finding?.report_stale, id]);
 
-  const changeReportLang = React.useCallback(
-    (next: string) => {
-      if (next !== "en" && next !== "zh") return;
-      setReportLang(next);
-      if (next === "zh" && !reportZh) void ensureReportZh();
-    },
-    [ensureReportZh, reportZh],
-  );
+  const canTranslateReport = Boolean(finding?.report?.trim()) && !finding?.report_stale;
+  const reportLang = preferredReportLanguage === "zh" && canTranslateReport ? "zh" : "en";
+  React.useEffect(() => {
+    if (!canTranslateReport || reportLang !== "zh" || translation.zh || translation.loading || translation.error) {
+      return;
+    }
+    void ensureReportZh();
+  }, [canTranslateReport, ensureReportZh, reportLang, translation.error, translation.loading, translation.zh]);
 
   const changeSeverity = React.useCallback(
     async (next: Severity) => {
@@ -202,28 +265,34 @@ function FindingDetailInner() {
     reportContent = <p className="text-muted-foreground text-sm">{t("No detailed report yet.")}</p>;
   } else if (reportLang === "en") {
     reportContent = <Markdown text={finding.report} />;
-  } else if (reportZhLoading) {
+  } else if (translation.zh) {
+    reportContent = <Markdown text={translation.zh} />;
+  } else if (translation.loading) {
     reportContent = (
-      <div className="flex items-center gap-2 py-3 text-muted-foreground text-sm">
-        <Spinner className="size-4" />
-        {t("Generating Chinese report…")}
+      <div className="flex flex-col gap-3">
+        <div role="status" aria-live="polite" className="flex items-center gap-2 py-2 text-muted-foreground text-sm">
+          <Spinner className="size-4" />
+          {t("Generating Chinese report…")}
+        </div>
+        <Markdown text={finding.report} />
       </div>
     );
-  } else if (reportZh) {
-    reportContent = <Markdown text={reportZh} />;
-  } else if (reportZhError) {
+  } else if (translation.error) {
     reportContent = (
-      <div className="flex flex-col items-start gap-2 py-2">
-        <p className="text-destructive text-sm">
-          {t("Failed to generate the Chinese report: {error}", { error: reportZhError })}
-        </p>
-        <Button type="button" variant="outline" size="sm" onClick={() => void ensureReportZh()}>
-          {t("Retry")}
-        </Button>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col items-start gap-2 py-2">
+          <p className="text-destructive text-sm">
+            {t("Failed to generate the Chinese report: {error}", { error: translation.error })}
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={() => void ensureReportZh()}>
+            {t("Retry")}
+          </Button>
+        </div>
+        <Markdown text={finding.report} />
       </div>
     );
   } else {
-    reportContent = <p className="text-muted-foreground text-sm">{t("Chinese report is not available yet.")}</p>;
+    reportContent = <Markdown text={finding.report} />;
   }
 
   return (
@@ -320,35 +389,26 @@ function FindingDetailInner() {
                 <CardHeader className="grid-cols-[1fr_auto] items-center gap-2">
                   <CardTitle className="text-sm">{t("Detailed report")}</CardTitle>
                   <div className="flex items-center gap-2">
-                    {finding.report && (
-                      <ToggleGroup
-                        type="single"
-                        variant="outline"
-                        size="sm"
-                        spacing={0}
-                        value={reportLang}
-                        onValueChange={changeReportLang}
-                        aria-label={t("Report language")}
-                      >
-                        <ToggleGroupItem
-                          value="en"
-                          aria-label={t("English report")}
-                          className="h-7 px-2.5 font-medium text-[11px]"
-                        >
-                          EN
-                        </ToggleGroupItem>
-                        <ToggleGroupItem
-                          value="zh"
-                          aria-label={t("Chinese report")}
-                          className="h-7 px-2.5 font-medium text-[11px]"
-                        >
-                          中文
-                        </ToggleGroupItem>
-                      </ToggleGroup>
+                    {canTranslateReport && (
+                      <>
+                        {!reportLanguageFollowsInterface && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={followReportLanguageInterface}
+                            title={t("Report language")}
+                          >
+                            {t("Auto")}
+                          </Button>
+                        )}
+                        <FindingReportLanguageToggle value={reportLang} onValueChange={selectReportLanguage} />
+                      </>
                     )}
-                    {(finding.report || reportZh) && (
+                    {(finding.report || translation.zh) && (
                       <CopyButton
-                        text={reportLang === "zh" && reportZh ? reportZh : (finding.report ?? "")}
+                        text={reportLang === "zh" && translation.zh ? translation.zh : (finding.report ?? "")}
                         successMessage={t("Detailed report copied")}
                       />
                     )}

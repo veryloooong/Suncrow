@@ -118,11 +118,6 @@ func TestAssetPlaneToolsScopeAndRedactionPG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scopeUnassigned, err := d.AssetPlanes().ResolveOwnerScope("unassigned", 0, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	if _, err := d.Exec(`
 INSERT INTO task_scope(task_id, kind, company_id, approved_by_operator, source)
 VALUES ($1,'company',$2,true,'manual'), ($1,'company',$3,false,'manual')`, task.ID, companyA, companyB); err != nil {
@@ -142,7 +137,6 @@ VALUES ($1,'company',$2,true,'manual'), ($1,'company',$3,true,'manual')`, multiT
 		"note":"Authorization: Bearer tok-value-789 client_secret=assign-secret-999"
 	}`)
 	refB := insertAgentPlaneHost(t, d, scopeB.ID, fmt.Sprintf("host-b-%d", stamp), "COMPANY-B-HOST", `{}`)
-	refUnassigned := insertAgentPlaneHost(t, d, scopeUnassigned.ID, fmt.Sprintf("host-u-%d", stamp), "UNASSIGNED-HOST", `{}`)
 	if _, err := d.Exec(`
 INSERT INTO asset_observations(owner_scope_id, asset_ref_id, source_kind, source_id, method, confidence, evidence)
 VALUES ($1,$2,'internal_scan',$3,'port-scan',0.9,$4::jsonb)`,
@@ -192,7 +186,7 @@ VALUES ($1,$2,'internal_scan',$3,'port-scan',0.9,$4::jsonb)`,
 	if list.Total != 1 || len(list.Items) != 1 || list.Items[0].RefID != refA {
 		t.Fatalf("search leaked another scope: %+v", list)
 	}
-	if strings.Contains(out.Flatten(), "COMPANY-B-HOST") || strings.Contains(out.Flatten(), "UNASSIGNED-HOST") {
+	if strings.Contains(out.Flatten(), "COMPANY-B-HOST") {
 		t.Fatalf("search result leaked another scope: %s", out.Flatten())
 	}
 
@@ -227,11 +221,10 @@ VALUES ($1,$2,'internal_scan',$3,'port-scan',0.9,$4::jsonb)`,
 		t.Fatalf("detail included observation evidence: %s", detail)
 	}
 
-	for _, refID := range []int64{refB, refUnassigned} {
+	for _, refID := range []int64{refB} {
 		out = callGuardTool(t, tools.getAssetPlaneItem(), fmt.Sprintf(
 			`{"plane":"intranet","ref_id":%d}`, refID))
-		if !out.IsError || strings.Contains(out.Flatten(), "COMPANY-B-HOST") ||
-			strings.Contains(out.Flatten(), "UNASSIGNED-HOST") {
+		if !out.IsError || strings.Contains(out.Flatten(), "COMPANY-B-HOST") {
 			t.Fatalf("detail leaked ref %d: %s", refID, out.Flatten())
 		}
 	}

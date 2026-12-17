@@ -37,6 +37,9 @@ func TestTaskCategoryCRUDAndTaskAssignment(t *testing.T) {
 	if err != nil || loaded == nil || loaded.CategoryID == nil || *loaded.CategoryID != category.ID || loaded.CategoryName != name {
 		t.Fatalf("categorized task=%+v err=%v", loaded, err)
 	}
+	if loaded.CategorySource != TaskCategorySourceManual {
+		t.Fatalf("categorized task source=%q, want %q", loaded.CategorySource, TaskCategorySourceManual)
+	}
 
 	renamed, err := d.RenameTaskCategory(category.ID, name+" renamed")
 	if err != nil {
@@ -67,6 +70,161 @@ func TestTaskCategoryCRUDAndTaskAssignment(t *testing.T) {
 	loaded, _ = d.GetTask(task.ID)
 	if loaded.CategoryID != nil || loaded.CategoryName != "" {
 		t.Fatalf("category deletion did not clear task: %+v", loaded)
+	}
+}
+
+func TestDefaultTaskCategoriesSeededAndSystemOwned(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	for i := 0; i < 2; i++ {
+		if err := d.seedDefaultTaskCategories(); err != nil {
+			t.Fatalf("seed %d: %v", i, err)
+		}
+	}
+	categories, err := d.ListTaskCategories()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	byKey := map[string]*TaskCategory{}
+	for _, category := range categories {
+		if category.SystemKey == "" {
+			continue
+		}
+		counts[category.SystemKey]++
+		byKey[category.SystemKey] = category
+	}
+	for _, want := range DefaultTaskCategories {
+		category := byKey[want.SystemKey]
+		if category == nil || !category.IsSystem || category.Name == "" || category.SortOrder != want.SortOrder {
+			t.Fatalf("system category %q=%+v, want is_system, name and sort_order=%d", want.SystemKey, category, want.SortOrder)
+		}
+		if counts[want.SystemKey] != 1 {
+			t.Fatalf("system category %q seeded %d times, want 1", want.SystemKey, counts[want.SystemKey])
+		}
+		if _, err := d.DeleteTaskCategory(category.ID); !errors.Is(err, ErrTaskCategorySystemOwned) {
+			t.Fatalf("delete system category %q error=%v, want %v", want.SystemKey, err, ErrTaskCategorySystemOwned)
+		}
+	}
+	for _, reserved := range []string{"未分类", "Uncategorized"} {
+		if _, err := d.CreateTaskCategory(reserved); !errors.Is(err, ErrTaskCategoryInvalid) {
+			t.Fatalf("create reserved category %q error=%v, want %v", reserved, err, ErrTaskCategoryInvalid)
+		}
+	}
+}
+
+func TestTaskCategoryAutoMetadataAndDeleteFallback(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	stamp := time.Now().UnixNano()
+	category, err := d.CreateTaskCategory(fmt.Sprintf("AutoMeta %d", stamp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, err := d.DeleteTaskCategory(category.ID)
+		cleanupErr(t, "category", err)
+	})
+
+	confidence := 0.87
+	autoTask, err := d.CreateTaskWithOptions(fmt.Sprintf("auto-meta-%d", stamp), "goal", TaskCreateOptions{
+		CategoryID:                &category.ID,
+		CategorySource:            TaskCategorySourceAuto,
+		CategoryConfidence:        &confidence,
+		CategoryReason:            "命中：资产测绘",
+		CategoryClassifierVersion: "rules-v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(autoTask.ID)) })
+	loaded, err := d.GetTask(autoTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CategorySource != TaskCategorySourceAuto || loaded.CategoryConfidence == nil ||
+		*loaded.CategoryConfidence != confidence || loaded.CategoryReason != "命中：资产测绘" ||
+		loaded.CategoryClassifierVersion != "rules-v1" || loaded.CategoryClassifiedAt == nil {
+		t.Fatalf("auto task metadata=%+v", loaded)
+	}
+
+	manualTask, err := d.CreateTaskWithOptions(fmt.Sprintf("manual-meta-%d", stamp), "goal", TaskCreateOptions{
+		CategoryID:                &category.ID,
+		CategorySource:            TaskCategorySourceManual,
+		CategoryConfidence:        &confidence,
+		CategoryReason:            "stale auto reason",
+		CategoryClassifierVersion: "rules-v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(manualTask.ID)) })
+	loaded, err = d.GetTask(manualTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.CategorySource != TaskCategorySourceManual || loaded.CategoryConfidence != nil ||
+		loaded.CategoryReason != "" || loaded.CategoryClassifierVersion != "" {
+		t.Fatalf("manual task retained auto metadata: %+v", loaded)
+	}
+
+	deleted, err := d.DeleteTaskCategory(category.ID)
+	if err != nil || !deleted {
+		t.Fatalf("delete category=%v err=%v", deleted, err)
+	}
+	for _, taskID := range []int64{autoTask.ID, manualTask.ID} {
+		loaded, err := d.GetTask(taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.CategoryID != nil || loaded.CategoryName != "" ||
+			loaded.CategorySource != TaskCategorySourceUncategorized ||
+			loaded.CategoryConfidence != nil || loaded.CategoryReason != "" ||
+			loaded.CategoryClassifierVersion != "" || loaded.CategoryClassifiedAt == nil {
+			t.Fatalf("task %d after category delete=%+v", taskID, loaded)
+		}
+	}
+}
+
+func TestCreateTaskRejectsInconsistentCategorySource(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	category, err := d.CreateTaskCategory(fmt.Sprintf("SourceCheck %d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, err := d.DeleteTaskCategory(category.ID)
+		cleanupErr(t, "category", err)
+	})
+
+	if _, err := d.CreateTaskWithOptions("auto-without-category", "goal", TaskCreateOptions{
+		CategorySource: TaskCategorySourceAuto,
+	}); !errors.Is(err, ErrTaskCategoryInvalid) {
+		t.Fatalf("auto without category error=%v, want %v", err, ErrTaskCategoryInvalid)
+	}
+	if _, err := d.CreateTaskWithOptions("manual-without-category", "goal", TaskCreateOptions{
+		CategorySource: TaskCategorySourceManual,
+	}); !errors.Is(err, ErrTaskCategoryInvalid) {
+		t.Fatalf("manual without category error=%v, want %v", err, ErrTaskCategoryInvalid)
+	}
+	if _, err := d.CreateTaskWithOptions("uncategorized-with-category", "goal", TaskCreateOptions{
+		CategoryID:     &category.ID,
+		CategorySource: TaskCategorySourceUncategorized,
+	}); !errors.Is(err, ErrTaskCategoryInvalid) {
+		t.Fatalf("uncategorized with category error=%v, want %v", err, ErrTaskCategoryInvalid)
 	}
 }
 

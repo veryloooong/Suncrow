@@ -12,21 +12,26 @@ import (
 
 // Task is a row in the task registry (1:1 with an exploration).
 type Task struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"` // optional task name; empty=unnamed
-	CategoryID    *int64     `json:"category_id,omitempty"`
-	CategoryName  string     `json:"category_name,omitempty"`
-	Pinned        bool       `json:"pinned"`
-	PinnedAt      *time.Time `json:"pinned_at,omitempty"`
-	Description   string     `json:"description"`
-	Goal          string     `json:"goal"`
-	ExplorationID int64      `json:"exploration_id"`
-	Status        string     `json:"status"`
-	Paused        bool       `json:"paused"`
-	Queued        bool       `json:"queued"`
-	QueuedAt      *time.Time `json:"queued_at,omitempty"`
-	QueueMode     string     `json:"queue_mode,omitempty"`
-	LLMProfileID  *int64     `json:"llm_profile_id,omitempty"`
+	ID                        int64      `json:"id"`
+	Name                      string     `json:"name"` // optional task name; empty=unnamed
+	CategoryID                *int64     `json:"category_id,omitempty"`
+	CategoryName              string     `json:"category_name,omitempty"`
+	CategorySource            string     `json:"category_source"`
+	CategoryConfidence        *float64   `json:"category_confidence,omitempty"`
+	CategoryReason            string     `json:"category_reason,omitempty"`
+	CategoryClassifierVersion string     `json:"category_classifier_version,omitempty"`
+	CategoryClassifiedAt      *time.Time `json:"category_classified_at,omitempty"`
+	Pinned                    bool       `json:"pinned"`
+	PinnedAt                  *time.Time `json:"pinned_at,omitempty"`
+	Description               string     `json:"description"`
+	Goal                      string     `json:"goal"`
+	ExplorationID             int64      `json:"exploration_id"`
+	Status                    string     `json:"status"`
+	Paused                    bool       `json:"paused"`
+	Queued                    bool       `json:"queued"`
+	QueuedAt                  *time.Time `json:"queued_at,omitempty"`
+	QueueMode                 string     `json:"queue_mode,omitempty"`
+	LLMProfileID              *int64     `json:"llm_profile_id,omitempty"`
 	// Task-level ordered LLM chain. LLMProfileID remains the compatibility alias
 	// for ActiveLLMProfileID while older API clients still send one profile id.
 	LLMProfileIDs      []int64 `json:"llm_profile_ids,omitempty"`
@@ -162,13 +167,17 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
-	Name                 string // optional task name; empty=unnamed
-	CategoryID           *int64
-	SourceTaskIDs        []int64
-	CompanyIDs           []int64
-	LLMProfileIDs        []int64
-	TimeoutSeconds       int
-	PlanHeartbeatSeconds int
+	Name                      string // optional task name; empty=unnamed
+	CategoryID                *int64
+	CategorySource            string
+	CategoryConfidence        *float64
+	CategoryReason            string
+	CategoryClassifierVersion string
+	SourceTaskIDs             []int64
+	CompanyIDs                []int64
+	LLMProfileIDs             []int64
+	TimeoutSeconds            int
+	PlanHeartbeatSeconds      int
 	// CreatedByUserID is the authenticated user who started the task. Agent
 	// Access tools resolve this user's live role before allowing C2/WebShell
 	// actions; nil means system-created/legacy and fails closed for actions.
@@ -260,6 +269,35 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 			return nil, err
 		}
 	}
+	categorySource := opts.CategorySource
+	if categorySource == "" {
+		if opts.CategoryID != nil {
+			categorySource = TaskCategorySourceManual
+		} else {
+			categorySource = TaskCategorySourceUncategorized
+		}
+	}
+	if !validTaskCategorySource(categorySource) {
+		return nil, fmt.Errorf("%w: invalid category source", ErrTaskCategoryInvalid)
+	}
+	if categorySource == TaskCategorySourceUncategorized && opts.CategoryID != nil {
+		return nil, fmt.Errorf("%w: uncategorized task cannot carry a category id", ErrTaskCategoryInvalid)
+	}
+	if categorySource != TaskCategorySourceUncategorized && opts.CategoryID == nil {
+		return nil, fmt.Errorf("%w: categorized task source %q requires a category id", ErrTaskCategoryInvalid, categorySource)
+	}
+	var categoryConfidence *float64
+	if categorySource == TaskCategorySourceAuto && opts.CategoryConfidence != nil {
+		confidence := *opts.CategoryConfidence
+		categoryConfidence = &confidence
+	}
+	categoryReason := ""
+	categoryClassifierVersion := ""
+	if categorySource == TaskCategorySourceAuto || (categorySource == TaskCategorySourceUncategorized && opts.CategoryClassifierVersion != "") {
+		categoryReason = opts.CategoryReason
+		categoryClassifierVersion = opts.CategoryClassifierVersion
+	}
+	classifiedAt := time.Now()
 	var active *int64
 	if len(opts.LLMProfileIDs) > 0 {
 		id := opts.LLMProfileIDs[0]
@@ -271,7 +309,10 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	}
 	t := &Task{
 		Name: opts.Name, CategoryID: opts.CategoryID, CategoryName: categoryName,
-		Description: description, Goal: goal, ExplorationID: expID,
+		CategorySource: categorySource, CategoryConfidence: categoryConfidence,
+		CategoryReason: categoryReason, CategoryClassifierVersion: categoryClassifierVersion,
+		CategoryClassifiedAt: &classifiedAt,
+		Description:          description, Goal: goal, ExplorationID: expID,
 		LLMProfileID: active, ActiveLLMProfileID: active,
 		LLMProfileIDs:  append([]int64(nil), opts.LLMProfileIDs...),
 		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
@@ -313,9 +354,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, company_id, created_by_user_id)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, primaryCompany, opts.CreatedByUserID).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, company_id, created_by_user_id, category_source, category_confidence, category_reason, category_classifier_version, category_classified_at)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, primaryCompany, opts.CreatedByUserID, categorySource, categoryConfidence, categoryReason, categoryClassifierVersion, classifiedAt).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
@@ -536,11 +577,13 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
+COALESCE(category_source,'uncategorized'), category_confidence, COALESCE(category_reason,''),
+COALESCE(category_classifier_version,''), category_classified_at,
 description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(budget_tokens,0), COALESCE(budget_turns,0)`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.BudgetTokens, &t.BudgetTurns); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.CategorySource, &t.CategoryConfidence, &t.CategoryReason, &t.CategoryClassifierVersion, &t.CategoryClassifiedAt, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.BudgetTokens, &t.BudgetTurns); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -895,6 +938,13 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		result.AssetsDetached, _ = res.RowsAffected()
 	}
 	if deleteFindings {
+		findingIDs, err := findingIDsForTaskTx(context.Background(), tx, id)
+		if err != nil {
+			return result, err
+		}
+		if err := rehomeFindingDedupRootsTx(context.Background(), tx, findingIDs); err != nil {
+			return result, err
+		}
 		res, err := tx.Exec(`DELETE FROM findings WHERE task_id = $1`, id)
 		if err != nil {
 			return result, err
