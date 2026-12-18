@@ -3,6 +3,7 @@
 > 状态：设计基线，本文不包含运行时代码。
 > 日期：2026-12-15。基线：`main` / `afb24b09`。
 > 交互预览：`docs/previews/asset-resource-planes-preview.html`（构图参考，虚构数据；最终类型和状态口径以本文为准）。
+> 写入、归一、候选与快照规则见 [`asset-ingest-pipeline-design.zh-CN.md`](asset-ingest-pipeline-design.zh-CN.md)；两者冲突时，导入/写入契约以导入管线设计为准。
 
 ## 0. 目标、范围与核心决策
 
@@ -64,7 +65,8 @@
 | `unassigned` | 系统未归属桶 | 不出现在企业管理、成员授权、计费或企业列表 |
 | `all` | 当前用户可见的真实企业集合 | 只是查询模式，不落库，不包含 `unassigned` |
 
-- 内网、云写入默认绑定明确企业；归属无法确认时进入 `unassigned`，后续可重新归属。
+- 外网兼容路径在归属无法确认时可进入 `unassigned`；内网新写入由 `0124` 强制真实企业，云新导入同样要求真实企业，不接收 `unassigned` 新写入。
+- 历史存量 `unassigned` 内网/云数据只能先做只读预检并由操作员显式确认归属，不能靠导入器猜企业或自动合并。
 - 外网旧数据中的 `company_id IS NULL` 在统一适配层解释为 `unassigned`，现有 `company_id` 接口保持兼容。
 - 重新归属只改变 `owner_scope_id`，不改变对象 ID 和统一资产引用。
 

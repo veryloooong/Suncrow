@@ -49,6 +49,7 @@ in Chinese.
 | Document | What it covers | Status |
 | --- | --- | --- |
 | [`asset-resource-planes-design.zh-CN.md`](asset-resource-planes-design.zh-CN.md) | External / intranet / cloud resource planes, object model, ownership and page design. | Design / Implementation notes |
+| [`asset-ingest-pipeline-design.zh-CN.md`](asset-ingest-pipeline-design.zh-CN.md) | Unified external / intranet / cloud ingest contract, identity normalization, idempotency, snapshots and phased rollout. | Design / Roadmap |
 | [`collection-plugins.zh-CN.md`](collection-plugins.zh-CN.md) | Declarative HTTP JSON collector manifests, Ed25519 signatures, registries, quarantine and revocation. | Guide |
 | [`asset-ingest-hooks.zh-CN.md`](asset-ingest-hooks.zh-CN.md) | Durable outbox delivery, HMAC signing, filters, SSRF guards and retry semantics. | Guide |
 | [`scan-content-sources.zh-CN.md`](scan-content-sources.zh-CN.md) | Signed scan-content sources, update flow and verification rules. | Guide |
