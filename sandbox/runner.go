@@ -60,6 +60,10 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("GET /v1/tasks/{id}/fs/read", rs.withAuth(rs.handleTaskFSRead))
 	rs.mux.HandleFunc("PUT /v1/tasks/{id}/fs/write", rs.withAuth(rs.handleTaskFSWrite))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/fs/mkdir", rs.withAuth(rs.handleTaskFSMkdir))
+	rs.mux.HandleFunc("GET /v1/sandbox", rs.withAuth(rs.handleSandboxInventory))
+	rs.mux.HandleFunc("POST /v1/sandbox/prune", rs.withAuth(rs.handlePruneSandboxes))
+	rs.mux.HandleFunc("GET /v1/tasks/{id}/sandbox", rs.withAuth(rs.handleTaskSandboxInventory))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/sandbox/recreate", rs.withAuth(rs.handleRecreateTaskSandbox))
 	return rs, nil
 }
 

@@ -20,6 +20,7 @@ type proxyEnrollmentCommandInput struct {
 	CAFingerprint   string
 	DataDirLinux    string
 	DataDirWindows  string
+	ProxyURL        string
 	WorkerMode      bool
 	LinuxChecksums  map[string]string
 	WindowsChecksum string
@@ -108,7 +109,7 @@ func linuxDirectDownloadCommand(in proxyEnrollmentCommandInput, bin string, down
 
 func linuxDirectRunCommand(in proxyEnrollmentCommandInput, bin string) string {
 	return "chmod +x " + shellQuote(bin) + " && " + shellQuote(bin) + " enroll " +
-		linuxEnrollArgsWithDataDir(in, directAgentDataDirLinux)
+		linuxEnrollArgsWithDataDir(in, directAgentDataDirLinux, false)
 }
 
 func windowsDirectDownloadCommand(in proxyEnrollmentCommandInput, bin string, download bool) string {
@@ -122,7 +123,7 @@ func windowsDirectDownloadCommand(in proxyEnrollmentCommandInput, bin string, do
 }
 
 func windowsDirectRunCommand(in proxyEnrollmentCommandInput, bin string) string {
-	return bin + " enroll " + windowsEnrollArgsWithDataDir(in, directAgentDataDirWindows)
+	return bin + " enroll " + windowsEnrollArgsWithDataDir(in, directAgentDataDirWindows, false)
 }
 
 func installerShortCommand(downloadBaseURL, goos, token string) string {
@@ -152,16 +153,17 @@ func shellSubshell(lines []string) string {
 }
 
 func linuxEnrollArgs(in proxyEnrollmentCommandInput) string {
-	return linuxEnrollArgsWithDataDir(in, in.DataDirLinux)
+	return linuxEnrollArgsWithDataDir(in, in.DataDirLinux, true)
 }
 
-func linuxEnrollArgsWithDataDir(in proxyEnrollmentCommandInput, dataDir string) string {
+func linuxEnrollArgsWithDataDir(in proxyEnrollmentCommandInput, dataDir string, persistProxy bool) string {
 	args := fmt.Sprintf("--panel %s --token %s --ca-fingerprint %s --data-dir %s --execution-mode %s --build-channel %s",
 		shellQuote(in.PanelURL), shellQuote(in.Token), shellQuote(in.CAFingerprint),
 		shellQuote(dataDir), shellQuote(in.Mode), shellQuote(in.Channel))
 	if in.WorkerMode {
 		args += " --egress-listen 0.0.0.0:0"
 	}
+	args += proxyEnrollArgsLinux(in, persistProxy)
 	return args
 }
 
@@ -240,15 +242,40 @@ func linuxConfigureLines(in proxyEnrollmentCommandInput, bin string) []string {
 }
 
 func windowsEnrollArgs(in proxyEnrollmentCommandInput) string {
-	return windowsEnrollArgsWithDataDir(in, in.DataDirWindows)
+	return windowsEnrollArgsWithDataDir(in, in.DataDirWindows, true)
 }
 
-func windowsEnrollArgsWithDataDir(in proxyEnrollmentCommandInput, dataDir string) string {
+func windowsEnrollArgsWithDataDir(in proxyEnrollmentCommandInput, dataDir string, persistProxy bool) string {
 	args := fmt.Sprintf("--panel %s --token %s --ca-fingerprint %s --data-dir %s --execution-mode %s --build-channel %s",
 		windowsQuote(in.PanelURL), windowsQuote(in.Token), windowsQuote(in.CAFingerprint),
 		windowsQuote(dataDir), windowsQuote(in.Mode), windowsQuote(in.Channel))
 	if in.WorkerMode {
 		args += " --egress-listen 0.0.0.0:0"
+	}
+	args += proxyEnrollArgsWindows(in, persistProxy)
+	return args
+}
+
+func proxyEnrollArgsLinux(in proxyEnrollmentCommandInput, persistProxy bool) string {
+	proxy := strings.TrimSpace(in.ProxyURL)
+	if proxy == "" {
+		return ""
+	}
+	args := " --proxy " + shellQuote(proxy)
+	if persistProxy {
+		args += " --persist-proxy"
+	}
+	return args
+}
+
+func proxyEnrollArgsWindows(in proxyEnrollmentCommandInput, persistProxy bool) string {
+	proxy := strings.TrimSpace(in.ProxyURL)
+	if proxy == "" {
+		return ""
+	}
+	args := " --proxy " + windowsQuote(proxy)
+	if persistProxy {
+		args += " --persist-proxy"
 	}
 	return args
 }

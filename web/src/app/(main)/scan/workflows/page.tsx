@@ -35,7 +35,6 @@ import {
   WorkflowIcon,
   WrenchIcon,
 } from "lucide-react";
-import { useTheme } from "next-themes";
 import { toast } from "sonner";
 
 import { PageHeader } from "@/components/page-header";
@@ -65,6 +64,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { ScanContent, ScanDiscoveryProvider, ScanEnginePack, ScanProfile } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
+import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { JsonBlock, ScanTime } from "../_components/scan-shared";
 
@@ -1181,7 +1181,7 @@ function WorkflowDialog({
   const [copied, setCopied] = React.useState(false);
   const [preset, setPreset] = React.useState("web-baseline");
   const [contentItems, setContentItems] = React.useState<ScanContent[]>([]);
-  const { resolvedTheme } = useTheme();
+  const resolvedThemeMode = usePreferencesStore((state) => state.resolvedThemeMode);
 
   React.useEffect(() => {
     if (!open) return;
@@ -1276,7 +1276,7 @@ function WorkflowDialog({
     }
   }, [selected]);
   const engineOptions = React.useMemo(() => [...new Set([...KNOWN_ENGINES, ...engines])].sort(), [engines]);
-  const colorMode = resolvedTheme === "dark" || resolvedTheme === "light" ? resolvedTheme : "system";
+  const colorMode = resolvedThemeMode;
 
   const updateStage = (key: string, patch: Partial<EditableStage>) => {
     setStages((current) => {

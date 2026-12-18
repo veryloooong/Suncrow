@@ -26,6 +26,7 @@ const (
 	EnvRunnerBackend  = "SUNCROW_RUNNER_BACKEND"
 	EnvTaskSubnetPool = "SUNCROW_TASK_SUBNET_POOL"
 	EnvTaskSubnetBits = "SUNCROW_TASK_SUBNET_BITS"
+	EnvRunnerID       = "SUNCROW_RUNNER_ID"
 
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
@@ -59,6 +60,7 @@ const (
 	LabelTask      = "suncrow.task"
 	LabelComponent = "suncrow.component"
 	LabelManagedBy = "suncrow.managed_by"
+	LabelRunnerID  = "suncrow.runner_id"
 
 	ComponentWorker = "worker"
 	ComponentProxy  = "egress-proxy"
@@ -94,6 +96,9 @@ var (
 	// #805). It is deliberately not runner-unavailable: the runner may be
 	// healthy, and IsUnavailable must not send operators debugging it.
 	ErrMissingSandboxContext = errors.New("missing sandbox execution context")
+	// ErrUnsupported means the runner backend does not implement the requested
+	// optional sandbox management capability (for example Kubernetes inventory).
+	ErrUnsupported = errors.New("sandbox operation unsupported")
 )
 
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.

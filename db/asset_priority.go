@@ -136,6 +136,8 @@ type AssetPriorityScanCandidate struct {
 type AssetPriorityRiskSignal struct {
 	AssetID    int64     `json:"asset_id"`
 	CVEID      string    `json:"cve_id"`
+	Vendor     string    `json:"vendor,omitempty"`
+	Product    string    `json:"product,omitempty"`
 	Severity   string    `json:"severity"`
 	CVSS       float64   `json:"cvss"`
 	EPSS       float64   `json:"epss"`
@@ -153,7 +155,8 @@ func (s *AssetStore) AssetPriorityRiskSignals(assetIDs []int64) ([]AssetPriority
 		return out, nil
 	}
 	rows, err := s.db.Query(`
-SELECT matched.asset_id, c.cve_id, lower(COALESCE(c.severity,'')), c.cvss, c.epss,
+SELECT matched.asset_id, c.cve_id, COALESCE(c.vendor,''), COALESCE(c.product,''),
+       lower(COALESCE(c.severity,'')), c.cvss, c.epss,
        COALESCE(c.kev_added_at::text,''), COALESCE(array_to_json(c.cpes)::text,'[]'), c.updated_at
 FROM risk_intel_cves c
 CROSS JOIN LATERAL unnest(c.matched_assets) AS matched(asset_id)
@@ -166,8 +169,8 @@ ORDER BY matched.asset_id, c.cve_id`, assetIDs)
 	for rows.Next() {
 		var item AssetPriorityRiskSignal
 		var cpes []byte
-		if err := rows.Scan(&item.AssetID, &item.CVEID, &item.Severity, &item.CVSS,
-			&item.EPSS, &item.KEVAddedAt, &cpes, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.AssetID, &item.CVEID, &item.Vendor, &item.Product,
+			&item.Severity, &item.CVSS, &item.EPSS, &item.KEVAddedAt, &cpes, &item.UpdatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(cpes, &item.CPEs)

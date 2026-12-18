@@ -298,7 +298,7 @@ function InterceptPendingBadge() {
   }, [allowed]);
   if (!allowed || count === 0) return null;
   return (
-    <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1 font-semibold text-[10px] text-white leading-none shadow-sm ring-1 ring-amber-400/40">
+    <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-warning px-1 font-semibold text-[10px] text-warning-foreground leading-none shadow-sm ring-1 ring-warning/30">
       {count > 99 ? "99+" : count}
     </SidebarMenuBadge>
   );
@@ -330,7 +330,7 @@ function ProxyPendingBadge() {
   }, [allowed]);
   if (!allowed || count === 0) return null;
   return (
-    <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1 font-semibold text-[10px] text-white leading-none shadow-sm ring-1 ring-amber-400/40">
+    <SidebarMenuBadge className="flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-warning px-1 font-semibold text-[10px] text-warning-foreground leading-none shadow-sm ring-1 ring-warning/30">
       {count > 99 ? "99+" : count}
     </SidebarMenuBadge>
   );
@@ -471,8 +471,8 @@ function NavSubCount({ item }: { item: { count?: number; tone?: "warning" | "dan
   return (
     <span
       className={cn(
-        "ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-semibold text-[10px] text-white leading-none",
-        item.tone === "danger" ? "bg-red-500" : "bg-amber-500",
+        "ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-semibold text-[10px] leading-none",
+        item.tone === "danger" ? "bg-destructive text-destructive-foreground" : "bg-warning text-warning-foreground",
       )}
     >
       {item.count > 99 ? "99+" : item.count}
@@ -490,7 +490,7 @@ function NavItemBadge({ badge }: { badge?: NavBadge }) {
       className={cn(
         "rounded-sm border capitalize",
         badge === "new" &&
-          "border-green-600 text-green-600 peer-hover/menu-button:text-green-600 peer-data-active/menu-button:text-green-600",
+          "border-success text-success peer-hover/menu-button:text-success peer-data-active/menu-button:text-success",
         badge === "soon" && "border-muted-foreground text-muted-foreground",
       )}
     >

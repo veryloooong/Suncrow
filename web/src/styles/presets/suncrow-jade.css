@@ -15,7 +15,7 @@ value: suncrow-jade
   --secondary: #e3ede4;
   --secondary-foreground: #203c2c;
   --muted: #ebf1e9;
-  --muted-foreground: #53685a;
+  --muted-foreground: #4c6153;
   --accent: #d9ecdd;
   --accent-foreground: #24523b;
   --destructive: #b42318;
@@ -38,11 +38,11 @@ value: suncrow-jade
 }
 
 .dark:root[data-theme-preset="suncrow-jade"] {
-  --background: #09110d;
+  --background: #08100c;
   --foreground: #e7f1e9;
-  --card: #0e1713;
+  --card: #101b15;
   --card-foreground: var(--foreground);
-  --popover: #142019;
+  --popover: #18271e;
   --popover-foreground: var(--foreground);
   --primary: #77c99c;
   --primary-foreground: #062417;
@@ -61,7 +61,7 @@ value: suncrow-jade
   --chart-3: #e0b563;
   --chart-4: #b49ad9;
   --chart-5: #e08a6c;
-  --sidebar: #0c1510;
+  --sidebar: #0a130e;
   --sidebar-foreground: #e2eee5;
   --sidebar-primary: #77c99c;
   --sidebar-primary-foreground: #062417;

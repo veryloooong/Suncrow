@@ -134,6 +134,7 @@ export const PreferencesStoreProvider = ({
 
     const unsubscribeStore = store.subscribe((s, p) => {
       if (s.themeMode !== p.themeMode) applyFromMode(s.themeMode);
+      if (s.themePreset !== p.themePreset) applyThemePreset(s.themePreset);
     });
 
     return () => {

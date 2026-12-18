@@ -270,6 +270,7 @@ func (s *Server) agentEnroll(w http.ResponseWriter, r *http.Request) {
 		writeProxyAgentError(w, err)
 		return
 	}
+	s.agentEnrollProxies.delete(link.TokenHash(token))
 	writeJSON(w, http.StatusCreated, link.EnrollResponse{
 		RunnerID:      node.ID,
 		Name:          node.Name,

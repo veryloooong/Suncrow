@@ -29,6 +29,27 @@ type TaskFSProvider interface {
 	TaskFS(ctx context.Context, taskID string) (sandbox.TaskFS, error)
 }
 
+// SandboxInventoryClient is implemented by sandbox clients that can report
+// runner-owned container inventories.
+type SandboxInventoryClient interface {
+	SandboxInventory(ctx context.Context, taskID string, withStats bool) (sandbox.SandboxInventoryResponse, error)
+}
+
+// SandboxAdminStatus is implemented by the routing client for the panel
+// sandbox overview and task sandbox status endpoints.
+type SandboxAdminStatus interface {
+	SandboxStatus(ctx context.Context, withStats bool) (sandbox.SandboxStatusResponse, error)
+	TaskSandbox(ctx context.Context, taskID string, withStats bool) (sandbox.SandboxTaskStatusResponse, error)
+}
+
+// SandboxAdminOperator is implemented by the routing client for task-level
+// sandbox rebuild/removal and the admin prune action.
+type SandboxAdminOperator interface {
+	RecreateTaskSandbox(ctx context.Context, taskID string, clearWorkspace bool) error
+	DeleteTaskSandbox(ctx context.Context, taskID string) error
+	PruneSandboxes(ctx context.Context) (sandbox.SandboxPruneResult, error)
+}
+
 // pauseTaskForSandboxFailure shares the task-control transition so runtime, UI
 // and persisted pause state agree. Deletion/terminal guards still apply.
 func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {

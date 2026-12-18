@@ -119,6 +119,57 @@ periodic sweep reclaims containerless networks once the runner no longer tracks
 the task, including after a restart; an in-process partial cleanup remains
 retryable through `Delete`.
 
+## Sandbox management and runner instance isolation
+
+The runner and panel expose an operator-facing management plane without moving
+Docker access to the panel. All runner endpoints below still require
+`Authorization: Bearer $SUNCROW_RUNNER_TOKEN`:
+
+- `GET /v1/sandbox` lists only containers managed by this runner (optionally
+  `?stats=1` for CPU / memory / PIDs, cached for 10s per container), together
+  with runner version, tracked task count, running/stopped counts and the task
+  network pool `used/capacity`.
+- `GET /v1/tasks/{id}/sandbox` returns the same inventory filtered to one task.
+- `POST /v1/tasks/{id}/sandbox/recreate` accepts `{"clear_workspace": false}`
+  and removes the task's worker container so the next exec creates a fresh one;
+  the egress proxy, task network and workspace are kept unless
+  `clear_workspace` is true. The kill path still goes through the cleanup proof
+  (`killCaptured` / `cleanupMu`) before the worker is removed.
+- `POST /v1/sandbox/prune` removes untracked containers, stopped tracked
+  containers, and then runs the existing containerless orphan-network sweep.
+  Running tracked containers are left untouched.
+- Backends without these optional capabilities return HTTP 501 with code
+  `unsupported`; the panel maps that to `ErrUnsupported`.
+
+The panel exposes the aggregated views and task-level controls:
+
+| Endpoint | Permission | Behaviour |
+| --- | --- | --- |
+| `GET /api/sandbox/status?stats=1` | `system_admin` | Aggregates the local runner and online worker runners. Returns an empty runner list when sandbox mode is `off`. |
+| `POST /api/sandbox/prune` | `system_admin` | Deletes sandbox resources for tasks that are missing/terminal/inactive, then asks each runner to prune untracked/stopped containers and orphan networks. Active (running/queued/paused) tasks are skipped. |
+| `GET /api/sandbox/tasks/{id}` | `view` | Returns the task's worker/proxy containers, `task_status`, sandbox `mode` and per-container stats (`?stats=0` skips stats). |
+| `POST /api/sandbox/tasks/{id}/recreate` | `operate` | Body `{pause_task, clear_workspace}`. A running task returns HTTP 409 unless `pause_task=true`; the handler pauses the task first and then rebuilds the worker. |
+| `DELETE /api/sandbox/tasks/{id}` | `operate` | Removes the task's worker, egress proxy and network. Same 409/pause protection; `pause_task=true` may be passed as a query flag or JSON body. Idempotent when no resources exist. |
+
+The UI adds `/system/sandbox` (System → Sandbox) with runner totals, task
+network pool pressure, per-runner container tables, live stats polling (8s,
+backed by the runner's 10s stats cache), filtering, rebuild/remove dialogs
+with the 409 "pause task and continue" prompt, and the admin prune action.
+The task detail **Execution** tab embeds a **Task sandbox** card for the same
+task-level actions, hidden automatically when `SUNCROW_SANDBOX=off`.
+
+### Runner instance identity (`SUNCROW_RUNNER_ID`)
+
+To allow multiple runners on one Docker daemon without seeing or cleaning each
+other's resources, every managed container and task network now carries the
+label `suncrow.runner_id=<runner id>`. `SUNCROW_RUNNER_ID` overrides the value;
+when unset the runner derives a stable id from hostname, workspace/audit roots
+and the task-network prefix. Inventory, `Purge`, `Recover`,
+`SweepOrphanNetworks`, `PruneSandboxes` and task-network reuse
+(`validateExistingNetwork`) all filter by this id. Resources created before
+this label existed (empty id) remain reclaimable for upgrade compatibility;
+resources tagged for a different runner are rejected or ignored.
+
 ## Breaking change: `SUNCROW_SANDBOX=required` by default
 
 Starting with this release, `SUNCROW_SANDBOX` defaults to **`required`**. If

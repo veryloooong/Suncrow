@@ -60,7 +60,7 @@ export default function MicrosoftSSOPage() {
             "radial-gradient(circle at 50% 20%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 46%)",
         }}
       />
-      <div className="relative w-full max-w-md rounded-2xl border border-border/80 bg-card/90 p-7 shadow-2xl backdrop-blur-xl sm:p-9">
+      <div className="relative w-full max-w-md rounded-[var(--login-card-radius)] border border-border/80 bg-card/90 p-7 shadow-[var(--login-card-shadow)] backdrop-blur-xl sm:p-9">
         <div className="flex items-center gap-3">
           <span className="grid size-10 place-items-center rounded-xl border border-primary/15 bg-primary/10 text-primary">
             <ShieldCheck className="size-5" />

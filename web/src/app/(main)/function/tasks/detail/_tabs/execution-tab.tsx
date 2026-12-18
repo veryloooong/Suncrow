@@ -35,6 +35,8 @@ import { api } from "@/lib/api";
 import type { ProxyNode, TaskExecutionBinding, TaskPreflightResult, TaskVerifyResult } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
 
+import { TaskSandboxCard } from "./task-sandbox-card";
+
 const STATE_LABEL: Record<string, string> = {
   unbound: "Unbound",
   queued: "Queued",
@@ -336,6 +338,8 @@ export function ExecutionTab({ taskId }: { taskId: string }) {
       {released && !result && (
         <p className="text-muted-foreground text-sm">{t("The previous token is no longer valid.")}</p>
       )}
+
+      <TaskSandboxCard taskId={taskId} />
 
       <PreflightDialog
         open={preflightOpen}

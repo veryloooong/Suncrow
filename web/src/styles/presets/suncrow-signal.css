@@ -15,11 +15,11 @@ value: suncrow-signal
   --secondary-foreground: oklch(0 0 0);
   --muted: oklch(0.9551 0 0);
   --muted-foreground: oklch(0.3211 0 0);
-  --accent: oklch(0.5635 0.2408 260.8178);
+  --accent: oklch(0.5 0.23 260.8178);
   --accent-foreground: oklch(1 0 0);
-  --destructive: oklch(0 0 0);
-  --border: oklch(0 0 0);
-  --input: oklch(0 0 0);
+  --destructive: #b42318;
+  --border: #d4d0cc;
+  --input: #a8a29e;
   --ring: oklch(0.6489 0.237 26.9728);
   --chart-1: oklch(0.6489 0.237 26.9728);
   --chart-2: #b8860b;
@@ -32,7 +32,7 @@ value: suncrow-signal
   --sidebar-primary-foreground: oklch(0 0 0);
   --sidebar-accent: #ffe1e1;
   --sidebar-accent-foreground: #8a1414;
-  --sidebar-border: oklch(0 0 0);
+  --sidebar-border: #d8d4d0;
   --sidebar-ring: oklch(0.6489 0.237 26.9728);
   --background: oklch(1 0 0);
   --foreground: oklch(0 0 0);
@@ -61,7 +61,7 @@ value: suncrow-signal
   --foreground: oklch(1 0 0);
   --card: oklch(0.3211 0 0);
   --card-foreground: oklch(1 0 0);
-  --popover: oklch(0.3211 0 0);
+  --popover: oklch(0.355 0 0);
   --popover-foreground: oklch(1 0 0);
   --primary: oklch(0.7044 0.1872 23.1858);
   --primary-foreground: oklch(0 0 0);
@@ -71,9 +71,9 @@ value: suncrow-signal
   --muted-foreground: oklch(0.8452 0 0);
   --accent: oklch(0.6755 0.1765 252.2592);
   --accent-foreground: oklch(0 0 0);
-  --destructive: oklch(1 0 0);
-  --border: oklch(1 0 0);
-  --input: rgb(255 255 255 / 14%);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: rgb(255 255 255 / 16%);
+  --input: rgb(255 255 255 / 22%);
   --ring: oklch(0.7044 0.1872 23.1858);
   --chart-1: oklch(0.7044 0.1872 23.1858);
   --chart-2: oklch(0.9691 0.2005 109.6228);
@@ -86,7 +86,7 @@ value: suncrow-signal
   --sidebar-primary-foreground: oklch(0 0 0);
   --sidebar-accent: #3a1b1b;
   --sidebar-accent-foreground: #ffb3b3;
-  --sidebar-border: oklch(1 0 0);
+  --sidebar-border: rgb(255 255 255 / 14%);
   --sidebar-ring: oklch(0.7044 0.1872 23.1858);
   --shadow-2xs: 0 1px 2px rgb(0 0 0 / 28%);
   --shadow-xs: 0 1px 3px rgb(0 0 0 / 32%);

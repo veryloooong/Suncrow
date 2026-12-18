@@ -118,6 +118,8 @@ func runnerHTTPError(status int, raw []byte) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, msg)
 	case http.StatusConflict:
 		return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+	case http.StatusNotImplemented:
+		return fmt.Errorf("%w: %s", ErrUnsupported, msg)
 	case http.StatusServiceUnavailable:
 		var envelope struct {
 			Error string `json:"error"`

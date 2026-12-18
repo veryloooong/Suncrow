@@ -21,7 +21,7 @@ import { initialLoginPageState, loginPageReducer } from "./_state/login-page.red
 
 const BRAND_BACKDROP = {
   backgroundImage:
-    "radial-gradient(ellipse at 28% 16%, color-mix(in srgb, var(--primary) 32%, transparent), transparent 58%), radial-gradient(ellipse at 84% 88%, color-mix(in srgb, var(--primary) 14%, transparent), transparent 54%), linear-gradient(165deg, #0e0b08 0%, #080706 54%, #050404 100%)",
+    "radial-gradient(ellipse at 28% 16%, color-mix(in srgb, var(--primary) 32%, transparent), transparent 58%), radial-gradient(ellipse at 84% 88%, color-mix(in srgb, var(--primary) 14%, transparent), transparent 54%), linear-gradient(165deg, color-mix(in srgb, var(--primary) 11%, #07090b) 0%, color-mix(in srgb, var(--primary) 5%, #050708) 54%, #040506 100%)",
 };
 
 const FORM_BACKDROP = {

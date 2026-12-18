@@ -1330,6 +1330,9 @@ function EnrollmentDialog({
   const [platform, setPlatform] = React.useState<"linux" | "windows">("linux");
   const [copied, setCopied] = React.useState<string | null>(null);
   const [approving, setApproving] = React.useState(false);
+  const [proxyInput, setProxyInput] = React.useState("");
+  const [appliedProxy, setAppliedProxy] = React.useState("");
+  const [proxyBusy, setProxyBusy] = React.useState(false);
   const nodeId = node?.id;
   const liveNode = polledNode?.id === nodeId ? polledNode : node;
 
@@ -1358,6 +1361,9 @@ function EnrollmentDialog({
       setView("quick");
       setPolledNode(null);
       setApproving(false);
+      setProxyInput("");
+      setAppliedProxy("");
+      setProxyBusy(false);
       return;
     }
     let alive = true;
@@ -1367,6 +1373,9 @@ function EnrollmentDialog({
     setCopied(null);
     setView("quick");
     setApproving(false);
+    setProxyInput("");
+    setAppliedProxy("");
+    setProxyBusy(false);
     void api
       .proxyEnrollmentToken(nodeId)
       .then((resp) => {
@@ -1385,6 +1394,29 @@ function EnrollmentDialog({
       alive = false;
     };
   }, [nodeId]);
+
+  async function applyProxy() {
+    if (!nodeId || proxyBusy) return;
+    const trimmed = proxyInput.trim();
+    if (trimmed === appliedProxy) return;
+    setProxyBusy(true);
+    try {
+      const resp = await api.proxyEnrollmentToken(nodeId, trimmed ? { proxy_url: trimmed } : {});
+      if (activeNodeIdRef.current !== nodeId) return;
+      setData(resp);
+      setAppliedProxy(trimmed);
+      setCopied(null);
+      toast.success(
+        trimmed
+          ? t("Install commands updated with the outbound proxy")
+          : t("Install commands reset to direct connection"),
+      );
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setProxyBusy(false);
+    }
+  }
 
   React.useEffect(() => {
     if (!nodeId) return;
@@ -1726,6 +1758,47 @@ function EnrollmentDialog({
               : t("Run one command as administrator; it downloads, enrolls, and starts the agent automatically.")}
           </DialogDescription>
         </DialogHeader>
+
+        {data && !loading && !error ? (
+          <div className="space-y-1.5 rounded-lg border bg-muted/20 p-3">
+            <Label htmlFor="proxy-agent-outbound-proxy" className="font-medium text-xs">
+              {t("Outbound proxy (optional)")}
+            </Label>
+            <div className="flex gap-2">
+              <Input
+                id="proxy-agent-outbound-proxy"
+                value={proxyInput}
+                onChange={(event) => setProxyInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void applyProxy();
+                  }
+                }}
+                placeholder="socks5://user:pass@10.0.0.10:1080"
+                autoComplete="off"
+                spellCheck={false}
+                className="h-8 font-mono text-xs"
+                disabled={proxyBusy}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 shrink-0 text-xs"
+                onClick={() => void applyProxy()}
+                disabled={proxyBusy || proxyInput.trim() === appliedProxy}
+              >
+                {proxyBusy ? t("Applying…") : t("Apply")}
+              </Button>
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              {t(
+                "Used for agent enrollment and link. Supports socks5://, socks5h://, http:// and https://. Service install commands save it in agent.json on the agent host; leave empty for a direct connection.",
+              )}
+            </p>
+          </div>
+        ) : null}
 
         {body}
 

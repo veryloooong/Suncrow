@@ -60,23 +60,22 @@ Light and dark comparison captures for all 11 presets live in `screenshots/v2/th
 section of the README embeds them as a collapsible gallery. Add a matching capture when you add
 a preset.
 
-Every preset uses a `Suncrow <semantic name>` display name and the matching `value` slug
-(`suncrow-aurora`, `suncrow-citrus`, `suncrow-iris`, `suncrow-signal` and so on). Theme cookies
-written before the rename (`neon`, `tangerine`, `soft-pop`, `brutalist`) are mapped to the new
-values by the boot script and rewritten automatically.
+The ten `suncrow-*` presets use a `Suncrow <semantic name>` display name and the matching
+`value` slug (`suncrow-aurora`, `suncrow-citrus`, `suncrow-iris`, `suncrow-signal` and so on).
+The default neutral theme keeps the compatibility value `default` and is displayed as Suncrow
+Mono. Theme cookies written before the rename (`neon`, `tangerine`, `soft-pop`, `brutalist`)
+are mapped to the new values by the boot script and rewritten automatically.
 
-The Suncrow presets share `web/src/styles/suncrow-family.css`. Each preset supplies only its
-colour tokens; the family layer adds the common sidebar finish, active navigation, card
-surfaces, primary controls, tabs and quota bars. This keeps Cyan, Gold, Dawn, Jade, Dusk and
-Ember visually related and makes future palettes a token-only change. Signal, Aurora, Iris and
-Citrus keep their hard-edged, neon, rounded and light identities, but still consume the same
-semantic tokens instead of forking components.
+All 11 presets now share the finish in `web/src/styles/suncrow-family.css`; each preset file
+only supplies colour and surface tokens. The shared layer covers sidebar selection, cards,
+buttons, tabs, quota bars and text selection. `SUNCROW_FAMILY_PRESETS` follows the generated
+theme value list, so adding a preset no longer requires maintaining a second family allowlist.
+See [`theme-audit.zh-CN.md`](theme-audit.zh-CN.md) for the review and implementation record.
 
-The login page adds `--login-card-radius` and `--login-card-shadow` from
-`web/src/styles/login.css`. Card radius, depth and control radii are derived from the active
-preset, so the zero-radius Suncrow Signal, the rounded Suncrow Iris and the copper Suncrow
-Gold each get a login surface that belongs to their palette instead of sharing one hard-coded
-style.
+The login page uses `--login-card-radius` and `--login-card-shadow` from
+`web/src/styles/login.css`. The sign-in and SSO pages share the same variables, every preset
+uses the `0.625rem` radius, and the card shadow is derived from the active `--primary`. The
+brand stage backdrop is also tinted from the active primary instead of a fixed warm black.
 
 ## Adding a preset
 
@@ -91,15 +90,20 @@ style.
    ```
 
 3. Define the light palette under `:root[data-theme-preset="display-name"]` and the dark
-   palette under `.dark:root[data-theme-preset="display-name"]`. Add family palettes to
-   `SUNCROW_FAMILY_PRESETS` in `theme.ts` to inherit the shared family finish.
+   palette under `.dark:root[data-theme-preset="display-name"]`. Provide concrete values for
+   `--background`, `--card`, `--foreground`, `--primary`, `--sidebar`, `--sidebar-accent` and
+   `--border` (simple `var(...)` references within the same block are resolved). Every
+   registered preset inherits the shared finish; add its `neutral` / `cool` / `warm` group to
+   `GROUP_BY_VALUE` in the generator.
 4. Keep the semantic token names used by the default theme (`--background`, `--foreground`,
    `--card`, `--primary`, `--sidebar-*`, `--chart-*`, shadows and so on). Do not hard-code
    colours in components.
-5. From `web/`, run `npm run generate:presets` to update the generated preset list.
-6. Check the new preset in both light and dark modes, then run:
+5. Import the new preset CSS file in `web/src/app/globals.css`.
+6. From `web/`, run `npm run generate:presets` to update the generated preset list.
+7. Check the new preset in both light and dark modes, then run:
 
    ```bash
+   npm run test:themes
    npx tsc --noEmit -p tsconfig.json
    npm run build
    ```

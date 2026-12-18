@@ -10,6 +10,7 @@
 > 补正记录（2026-12-17）：第一轮追加 Agent SDK（Norma）依赖线核对，详见 4.11；第二轮复核确认上一版仍只补了 SDK，遗漏了多项安全边界与可靠性问题，新增 4.12–4.17，覆盖 StatefulTargetGuard 绕过与 lease、sandbox egress/operator deny、shared browser/CDP、凭据 probe、Python 沙箱、scope attribution、workspace 访问控制、finding retest verification、依赖漂移与 Docker 清理/流隔离。
 > 范围：对三个仓库近几个月提交记录做主题归纳，并逐项对照 Suncrow 当前源码核实缺口。本文是静态代码评估，未运行三个上游项目或其测试，也不以 GitHub 热度作为工程结论依据。
 > 工作树落地状态（2026-12-18）：第 1–9 节保留为 2026-12-17 的评估快照，不回写为已完成项；finding case 去重/合并、restricted triage 任务模式与前端管理的实施范围、验证结果及环境限制见第 10 节。当前改动位于未提交工作树，不等同于已合入 `main`。
+> 专项补正（2026-12-18）：追加第 11 节“RuoJi6/ARTEX 沙箱容器管理”专项评估；原结语顺延为第 12 节。该专项已按 11.1 的 P1/P2 前四项落地，实施明细与验证结果见 11.7。
 
 ## 1. 执行摘要
 
@@ -1072,7 +1073,120 @@ Global 的 setup token、默认绑定 `127.0.0.1`、密码变更使旧会话失�
 - 当前 `web/node_modules` 不存在，未运行 Biome / Next.js 构建检查及依赖 npm 包的前端测试（例如 `i18n.test.mjs` 因缺少 `typescript` 无法启动）；不通过重新安装依赖来改动 `package-lock.json`。
 - 全包测试仍受既有环境用例影响：Windows symlink 权限（`TestOpenScanOutputConfinement`、`TestChatUploadRejectsSymlinkedUploadsDir`、`TestPrepareSharedBrowserProfileDirRefusesSymlink`、`TestWorkspaceWritePathTOCTOUSymlinkSwap`）、缺少 Python（`TestExecPython`）和 Windows 路径分隔符（`TestSkillRelPath`）；这些失败与本轮 finding-case / triage 改动无关。
 
-## 11. 结语
+## 11. 专项评估（2026-12-18）：RuoJi6/ARTEX 沙箱容器管理
+
+> 评估对象：RuoJi6/ARTEX `c8a694f1`（2026-12-16）的 `internal/sandbox/`、`server/sandbox_api.go` 与沙箱管理前端；对照 Suncrow 当前工作树的 `sandbox/`、`server/`、`web/`。本节只评估“容器管理”功能面，不重复 4.17.2/4.17.3 的 Docker exec/cleanup 加固与 6.2 的架构取舍。结论来自静态代码核实，未运行 ARTEX。
+
+### 11.1 结论
+
+**不借它的隔离架构与单进程管理器，借它的管理控制面。** ARTEX 的沙箱容器管理（状态总览、统计、任务级控制、批量清理、运行时设置）较成熟；Suncrow 的隔离模型更强（runner-only Docker socket、per-task 独立网络、egress sidecar、fail-closed `required`），但运维可见性与控制入口几乎为空白。直接移植 ARTEX 的共享网络/单进程 Manager 会降低隔离，不可取。
+
+可借鉴项按优先级：
+
+1. **P1**：runner 只读观测 API + panel 聚合 + 管理页（当前最大缺口）。
+2. **P1**：任务级沙箱状态与受控操作（重建/清理，`pause_task` + 409 保护）。
+3. **P1/P2**：管理员批量 prune 遗留 worker/proxy/孤儿网络。
+4. **P2**：runner 实例标签隔离（借 ARTEX 的容器做法，并补上它没有的网络标签）。
+5. **P2（谨慎）**：运行时资源配额覆盖，仅限资源类参数，安全属性不可从 UI 降级。
+
+### 11.2 ARTEX 这块的实际实现
+
+- **进程内 Manager**：`internal/sandbox/manager.go`（1575 行）提供 `Ensure` / `Stop` / `Remove` / `Recreate` / `PruneStopped` / `Inspect` / `StatusWithStats` / `Exec` / `ExecStream`，以及启动清理 `ReconcileOnStartup`、关停 `Shutdown`。
+- **作用域与空闲回收**：`Target{Scope, OwnerID}` 的 `Scope` 为 `task | session | ephemeral`（`internal/sandbox/types.go`）。`Acquire`/`Release` 配合 `RequestIdleStop`/`ClearIdleStop` 跟踪活跃执行；`StartBackgroundReaper` 周期停止空闲 session 容器。
+- **观测与 stats 缓存**：`StatusWithStats(ctx, withStats)` 支持渐进加载，`Inspect` 同样支持 `withStats`；`statsCacheTTL = 10 * time.Second`，避免每次刷新都直接查询 Docker。
+- **HTTP 控制面**（`server/sandbox_api.go`，674 行）：
+  - `GET /api/sandbox/status`（`?stats=1`）、`PUT /api/sandbox/settings`、`POST /api/sandbox/prune`；
+  - `GET/DELETE /api/sandbox/containers/{scope}/{id}`、`POST .../start|stop|recreate`；
+  - `GET /api/tasks/{id}/sandbox`、`POST .../start|stop|recreate`；
+  - 任务运行保护：任务级 stop/recreate 与容器级 recreate 在任务 running 时要求 `pause_task=true`，否则返回 409；容器级 stop/remove 会先调用 `applyTaskControlWithCause(..., "pause", ...)` 暂停任务；
+  - `blockSandboxAdminAccess` 拒绝来自沙箱网段的 `:8787` 管理请求。
+- **资源覆盖**：`RuntimeOverrides` 支持覆盖 image / memory_mb / cpus / pids_limit / shm_size_mb / runtime / auto_stop_on_complete / session_idle_minutes，并持久化。
+- **实例隔离**：`Config.InstanceID` 缺省由 `sha256(hostDataDir)` 前 4 字节生成；容器名为 `artex-sbx-<instance>-<scope>-<id>` 并带 `artex.instance` 标签；`ReconcileOnStartup` / `PruneStopped` / `StatusWithStats` 按 `artex.instance` 过滤。**但网络没有实例标签**：`EnsureNetwork` 只写 `artex.managed=true`，默认网络名固定为 `artex-sandbox`，多实例共享同一网络，这是它的遗留缺口。
+- **前端**：`web/src/app/(main)/system/sandbox/page.tsx`（1141 行：总览卡片、容器表格与筛选、CPU/内存/PIDs 进度、生命周期操作、全局设置）；`system/settings/_components/sandbox-card.tsx`；`function/tasks/detail/_components/task-sandbox-control.tsx`（477 行：任务详情角标/弹层）。
+- **隔离边界（本报告不借的部分）**：单共享 `artex-sandbox` 网络（`enable_icc=false`）、`CapDrop ALL`、`Init`、tmpfs、内存/CPU/PIDs/SHM 限额；但 `ARTEX_SANDBOX_ALLOW_NET_RAW` 默认 `true`，开启时 `CapAdd NET_RAW` 且不设置 `no-new-privileges`（仅在 `AllowNetRaw=false` 时设置）；`ARTEX_SANDBOX_MODE` 未设时默认 `local`；Docker 访问走单进程内嵌 client（Unix socket 或带可选 token 的 TCP proxy）。
+
+### 11.3 Suncrow 现状（代码核实）
+
+- **隔离基线（更强，保留）**：panel 不挂 `docker.sock`，仅 runner 访问 Docker；每任务独立 internal 网络，子网来自可配置池（`sandbox/task_network_pool.go`，默认 `10.200.0.0/16`、`/29`，安全上限 65536）；worker 只读 rootfs、`CapDrop ALL`、`no-new-privileges`、UID/GID 10001、PidsLimit 512、Memory 2GiB、NanoCpus 2；egress sidecar 只读 rootfs、`CapDrop ALL`、`no-new-privileges`、UID 10001、PidsLimit 128、Memory 256MiB、NanoCpus 0.5；默认 `SUNCROW_SANDBOX=required` fail-closed。
+- **生命周期与清理（已有，不重做）**：`sandbox/docker.go` 的 `Ensure` / `Kill` / `Delete` / `Recover` / `Purge`，以及 `sandbox/docker_gc.go` 的 `SweepOrphanNetworks`（周期清扫仅处理无容器且标签匹配的遗留任务网络）；`Kill` 走 exec-wrap `/proc` 扫描，失败则强删；exec 有幂等缓存与 spool。
+- **已有但未接入面板的观测数据**：runner `GET /v1/health` 已返回 `workers` 数量与 `task_network_pool{cidr, subnet_bits, capacity, used}`（`sandbox/types.go:166-187`、`sandbox/docker_gc.go:15`，15s 缓存）；但 panel 没有把容器级信息和管理入口暴露给前端。
+- **缺口**：
+  - runner 路由只有 `GET /v1/health`、`POST /v1/tasks/{id}/exec|kill`、`DELETE /v1/tasks/{id}`、`GET/PUT/POST /v1/tasks/{id}/fs/...`（`sandbox/runner.go:54-62`）；没有容器列表、inspect、stats、重建或批量 prune 的 runner API。
+  - `sandbox/` 中没有任何 Docker stats 采集代码。
+  - `server/` 中没有沙箱管理 HTTP 路由；`web/src/app/(main)/system/` 下没有 `sandbox` 页面；前端仅在 `system/tools/environment-tab.tsx:125` 显示一行 `Sandbox {sandbox_mode}`。
+  - **多 runner 资源归属缺口**：容器/网络只带 `suncrow.managed_by=suncrow-runner`、`suncrow.task`、`suncrow.component`（`sandbox/types.go:59-65`），`Purge` / `Recover` / `SweepOrphanNetworks` 只按这些标签和名称前缀过滤。若同一 Docker daemon 上运行多个 runner，它们会互相看见、恢复、清理对方的资源。
+
+### 11.4 值得借鉴的点
+
+1. **P1：runner 只读观测 API + panel 聚合 + 管理页**
+   - runner 新增只读接口：仅列出/检查带本 runner 标识（见第 4 点）的资源，返回 worker/proxy 状态、任务归属、创建时间、镜像与异常状态；stats 可独立接口或 `?stats=1` 渐进加载。
+   - 借 ARTEX 的两点工程经验：stats **10s TTL 缓存** 与 `?stats=1` 渐进返回，避免刷新时反复打 Docker API。
+   - panel 通过 `routingSandboxClient` 聚合本地 runner 与远程 worker/tunnel，新增管理员接口；前端参照 ARTEX `system/sandbox/page.tsx` 增加总览（worker 数、运行/停止、CPU/内存/PIDs、网络池 `used/capacity`）与容器表格，归属链接到任务页。
+   - 端点只返回本 runner 拥有的资源，不暴露宿主机任意 Docker 对象；若面板端口可能被沙箱网段访问，补类似 `blockSandboxAdminAccess` 的来源拒绝。
+
+2. **P1：任务级沙箱状态与受控操作**
+   - 任务详情页显示 worker/egress 状态与基本参数；提供“重建 worker（可选清空 workspace）”与“删除/清理任务沙箱资源”。
+   - 运行中的任务必须像 ARTEX 一样要求显式 `pause_task=true`，否则返回 409 并提示先暂停；随后与现有 pause / `cleanupMu` / exec 幂等清理串行，不能绕过 `Kill` / `Delete` 的清理证明。
+   - 注意语义映射：Suncrow worker 是任务级短生命周期、`Ensure` 时懒创建；ARTEX 的“停止容器后保留、稍后 start”在 Suncrow 中要么明确只对已暂停任务开放，要么映射为现有 `Kill` / `Delete`，不要引入与任务暂停语义混淆的“半停止”状态。
+
+3. **P1/P2：管理员批量清理（prune）**
+   - 清理已结束/已删除任务遗留的 worker、proxy，以及无容器的孤儿网络。现有 `SweepOrphanNetworks` 只覆盖后者，且没有管理入口。
+   - 前置校验任务非运行、无活跃 exec；复用 fail-closed 清理逻辑并回报删除数量与失败原因，不能简单按 label 批量强删。
+
+4. **P2：runner 实例标签隔离（借 ARTEX 容器做法，并补上它的网络缺口）**
+   - 借 `InstanceID` 思路：显式环境变量（如 `SUNCROW_RUNNER_ID`）优先，否则由稳定配置派生（ARTEX 取 `sha256(hostDataDir)` 前 4 字节）；同时写入容器与网络标签，并在 `Recover` / `Purge` / 孤儿网络扫描 / 后续 prune 中参与过滤。
+   - 不要复制 ARTEX 只在容器标签、网络仍共享的做法；需为存量资源设计兼容/迁移（旧标签资源如何认领或清理），并补多 runner 同 daemon 的回归测试。
+
+5. **P2（谨慎）：运行时资源配额覆盖**
+   - ARTEX 在 UI 调整 image/memory/cpus/pids/shm 并持久化的体验可借鉴，但只应对**资源配额类**参数开放（内存/CPU/PIDs/tmpfs 上限等），并做上下限与类型校验、审计与回滚。
+   - 任何安全属性不得从 UI 降级：只读 rootfs、`CapDrop ALL`、`no-new-privileges`、非 root UID、任务独立网络、egress sidecar/白名单、fail-closed `required`。ARTEX 的 `AllowNetRaw=true` 默认值及 `no-new-privileges` 条件设置正是应避免的反例。
+
+### 11.5 不建议借鉴
+
+- **共享 `artex-sandbox` 单网络 + 单进程内嵌 Manager**：Suncrow 已有 runner-only socket、per-task 网络与 egress sidecar，替换会降低隔离。
+- **`ModeLocal` 自动降级**：Suncrow 默认 `required` fail-closed 是正确方向。
+- **默认开启 `NET_RAW`、仅在其关闭时启用 `no-new-privileges`**：不要把 capability 便利性置于安全基线之上。
+- **TCP docker-socket-proxy 模式**：Suncrow 的 runner-only Unix socket 隔离更强。
+- **session 级长生命周期容器与 `Acquire`/`Release` 空闲停容器模型**：ARTEX 为交互式 session 设计；Suncrow 是任务级短生命周期 worker，生命周期不同，强套会引入并发与清理竞争。
+- **直接移植 `server/sandbox_api.go`**：它依赖 panel 进程内的 `sandbox.Default()` 单例并直接控制 Docker；Suncrow panel 不掌握 Docker socket，所有能力必须经 runner API 与 `routingSandboxClient`。
+
+### 11.6 建议实施顺序
+
+1. 先做只读观测（runner list/inspect/stats + panel 聚合接口 + 管理页），无写操作、风险最低。
+2. 再补 runner 实例标签与过滤（多 runner 安全前提），带存量兼容与回归测试。
+3. 然后做任务级状态/重建/清理，接入 `pause_task` 409 与现有清理锁。
+4. 最后做管理员 prune 与（可选）资源配额覆盖。
+5. 验证需在 Linux + Docker 环境完成 Go 测试与 runner API 测试；前端走 `tsc` / Biome / `next build`。
+
+### 11.7 实施状态（2026-12-18）
+
+按 11.1/11.6 的前四项（资源配额覆盖除外）落地，改动位于未提交工作树：
+
+1. **runner 实例标签隔离（P2）**
+   - `sandbox/types.go` 新增 `EnvRunnerID`（`SUNCROW_RUNNER_ID`）与 `LabelRunnerID`（`suncrow.runner_id`）。
+   - `sandbox/docker.go`：`DockerConfig.RunnerID` 缺省由 `deriveRunnerID`（主机名 + workspace/audit 根 + 任务网段前缀）派生；worker、egress sidecar 和任务网络都写入该标签。
+   - `ownsManaged` / `ownsRunner` 统一到 `Purge`、`Recover`、`SweepOrphanNetworks`、`PruneSandboxes` 和 `validateExistingNetwork`；空标签的存量资源保持可回收，其他 runner 的资源被拒绝或忽略。`cmd/suncrow-runner` 读取 `SUNCROW_RUNNER_ID`。
+2. **只读观测 API + panel 聚合 + 管理页（P1）**
+   - runner：`GET /v1/sandbox`、`GET /v1/tasks/{id}/sandbox`（`?stats=1` 可选，10s 统计缓存，4 并发抓 Docker stats 并扣除 `inactive_file`）；返回 runner id/version、running/stopped 计数、任务网络池 `used/capacity` 与受管容器清单（含 `tracked` 标记）。
+   - panel：`server/sandbox_admin.go` + `server/sandbox_router.go` 通过 `routingSandboxClient` 聚合本地 runner 与在线 worker runner，新增 `GET /api/sandbox/status`（system_admin）。
+   - 前端：新增 `/system/sandbox` 管理页（总览卡、按 runner 分组、CPU/内存/PIDs 进度、筛选、8s 可见性轮询、重建/移除/Prune 与 409 暂停确认），并在 System 侧边栏加入口。
+3. **任务级状态与受控操作（P1）**
+   - runner：`POST /v1/tasks/{id}/sandbox/recreate` 经 `cleanupMu` 与 `killCaptured` 后移除 worker；可选清空 workspace（删除并重建任务目录并 `chown 10001`），默认保留 proxy、任务网络和 workspace。
+   - panel：`GET /api/sandbox/tasks/{id}`（view，含 `mode`/`task_status`）、`POST .../recreate` 与 `DELETE /api/sandbox/tasks/{id}`（operate）。running 且无 `pause_task=true` 时返回 409；带 `pause_task=true` 时先走 `applyTaskControlWithCause(..., "pause", AbortPausedByUser)` 再执行，任务保持暂停需人工恢复。删除在路由 worker 离线时返回错误而不是假成功；无资源时幂等成功。
+   - 前端：任务详情“执行”标签页底部新增 **Task sandbox** 卡片（按 `operate` 权限显示操作；`SUNCROW_SANDBOX=off` 时隐藏）。
+4. **管理员批量清理（P1/P2）**
+   - `POST /v1/sandbox/prune`（runner）与 `POST /api/sandbox/prune`（panel，system_admin，90s 超时）：panel 先按清单删除缺失/终态/非活跃任务的资源（显式跳过 running/queued/paused），再让每个 runner 清理 untracked、stopped 容器和容器孤儿网络；返回 `containers`/`networks`/`errors`，部分失败不吞错。
+5. **未做/延后**
+   - 运行时资源配额覆盖（11.4 第 5 项，P2）未实现，避免在缺少审计/回滚设计时开放安全或配额调整入口。
+   - 未新增类似 ARTEX `blockSandboxAdminAccess` 的来源 IP 拒绝：Suncrow panel 不接入 per-task 内网/出口网络，且所有 `/api/sandbox/*` 仍要求登录会话与权限；如后续把 panel 暴露给沙箱网段，应再补来源拒绝。
+
+**验证记录**
+
+- Go：Linux（Go 1.26，`/tmp/suncrow-verify` 独立 worktree）上 `go build ./sandbox ./server ./cmd/suncrow-runner`、`go vet ./sandbox ./server ./cmd/suncrow-runner`、`go test ./sandbox -count=1`、`go test ./server -run TestRouting -count=1` 全部通过。新增 `sandbox/admin_test.go`（runner 管理接口、runner 标签过滤、stats 缓存、重建/清空 workspace、prune）与 `server/sandbox_admin_router_test.go`（panel 聚合、按任务过滤、重建/删除幂等、prune 跳过活跃/暂停任务）。
+- 前端：`npx tsc --noEmit`、Biome 检查（新增/修改文件）、`node scripts/check-i18n.mjs`（5 套字典）、`NEXT_EXPORT=1 npx next build`（含 `/system/sandbox` 静态页）全部通过。
+- 限制：当前环境没有真实 Docker daemon 与 PostgreSQL，未做 panel↔runner↔Docker 的端到端联调；Docker 行为由 `httptest` fake Docker API 覆盖，上线前建议在带 Docker 的环境跑一遍实际重建/清理回归。
+
+## 12. 结语
 
 对 Suncrow 而言，最划算的借鉴路线不是追随某个上游的全量功能，而是吸收它已经验证过的**工程约束**：
 

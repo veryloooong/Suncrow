@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/LCUstiEcho/suncrow/agent/linkclient"
+	"github.com/LCUstiEcho/suncrow/link"
 	"github.com/LCUstiEcho/suncrow/sandbox"
 )
 
@@ -104,6 +105,7 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskDNS:           parseDNSList(os.Getenv("SUNCROW_TASK_DNS")),
 			TaskSubnetPool:    taskPool,
 			TaskSubnetBits:    taskBits,
+			RunnerID:          strings.TrimSpace(os.Getenv(sandbox.EnvRunnerID)),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("docker task network config: %w", err)
@@ -240,10 +242,15 @@ func runEnroll(args []string) error {
 	backend := fs.String("backend", strings.TrimSpace(os.Getenv("SUNCROW_RUNNER_BACKEND")), "worker backend (docker or kubernetes)")
 	egressListen := fs.String("egress-listen", envOr("SUNCROW_EGRESS_BRIDGE_ADDR", ""), "worker task egress listener (e.g. 0.0.0.0:0; empty disables)")
 	egressAdvertise := fs.String("egress-advertise", envOr("SUNCROW_EGRESS_BRIDGE_ADVERTISE", ""), "hostname/IP task containers use to reach the egress bridge (no port)")
+	proxy := fs.String("proxy", envOr("SUNCROW_CONNECT_PROXY", ""), "outbound proxy for agent link (socks5://, socks5h://, http://, https://, or direct)")
+	persistProxy := fs.Bool("persist-proxy", false, "persist the outbound proxy in agent.json for later link/service runs")
 	pf := registerPivotFlags(fs)
 	runAfter := fs.Bool("run", true, "start the persistent link after enrollment")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *persistProxy && strings.TrimSpace(*proxy) == "" {
+		return fmt.Errorf("--persist-proxy requires --proxy or SUNCROW_CONNECT_PROXY")
 	}
 	if err := secureAgentDataDir(*dataDir); err != nil {
 		return fmt.Errorf("secure agent data directory: %w", err)
@@ -271,12 +278,17 @@ func runEnroll(args []string) error {
 		Labels:        parseAgentLabels(*labelsRaw),
 		Capacity:      *capacity,
 		Backend:       *backend,
+		Proxy:         *proxy,
+		PersistProxy:  *persistProxy,
 	})
 	if err != nil {
 		return err
 	}
 	log.Printf("[agent] enrolled runner=%s name=%s mode=%s channel=%s data=%s",
 		identity.RunnerID, identity.Name, identity.ExecutionMode, identity.BuildChannel, *dataDir)
+	if strings.TrimSpace(*proxy) != "" {
+		log.Printf("[agent] outbound proxy %s (persisted=%t)", link.RedactProxy(*proxy), *persistProxy)
+	}
 	if !*runAfter {
 		return nil
 	}
@@ -292,6 +304,7 @@ func runEnroll(args []string) error {
 		StartedAt:       time.Now(),
 		EgressListen:    *egressListen,
 		EgressAdvertise: *egressAdvertise,
+		Proxy:           *proxy,
 		WorkerRunner: func(ctx context.Context) (http.Handler, error) {
 			return linkWorkerRunner(ctx, *dataDir)
 		},
@@ -305,12 +318,22 @@ func runLink(args []string) error {
 	serverName := fs.String("server-name", envOr("SUNCROW_AGENT_SERVER_NAME", ""), "TLS server name (defaults to the stored panel host)")
 	egressListen := fs.String("egress-listen", envOr("SUNCROW_EGRESS_BRIDGE_ADDR", ""), "worker task egress listener (e.g. 0.0.0.0:0; empty disables)")
 	egressAdvertise := fs.String("egress-advertise", envOr("SUNCROW_EGRESS_BRIDGE_ADVERTISE", ""), "hostname/IP task containers use to reach the egress bridge (no port)")
+	proxy := fs.String("proxy", envOr("SUNCROW_CONNECT_PROXY", ""), "outbound proxy for agent link (socks5://, socks5h://, http://, https://, or direct)")
+	persistProxy := fs.Bool("persist-proxy", false, "persist the outbound proxy in agent.json")
 	pf := registerPivotFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if err := secureAgentDataDir(*dataDir); err != nil {
 		return fmt.Errorf("secure agent data directory: %w", err)
+	}
+	if *persistProxy {
+		if strings.TrimSpace(*proxy) == "" {
+			return fmt.Errorf("--persist-proxy requires --proxy or SUNCROW_CONNECT_PROXY")
+		}
+		if err := linkclient.SaveConnectProxy(*dataDir, *proxy); err != nil {
+			return err
+		}
 	}
 	pivotOpts, err := pf.options()
 	if err != nil {
@@ -325,6 +348,7 @@ func runLink(args []string) error {
 		StartedAt:       time.Now(),
 		EgressListen:    *egressListen,
 		EgressAdvertise: *egressAdvertise,
+		Proxy:           *proxy,
 		WorkerRunner: func(ctx context.Context) (http.Handler, error) {
 			return linkWorkerRunner(ctx, *dataDir)
 		},

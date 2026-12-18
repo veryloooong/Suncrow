@@ -18,8 +18,8 @@ value: suncrow-iris
   --accent: oklch(0.7686 0.1647 70.0804);
   --accent-foreground: oklch(0 0 0);
   --destructive: oklch(0.6368 0.2078 25.3313);
-  --border: oklch(0 0 0);
-  --input: oklch(0.5555 0 0);
+  --border: oklch(0.84 0.025 278);
+  --input: oklch(0.74 0.03 278);
   --ring: oklch(0.7853 0.1041 274.7134);
   --chart-1: oklch(0.5106 0.2301 276.9656);
   --chart-2: oklch(0.6438 0.123 182.5025);
@@ -32,26 +32,36 @@ value: suncrow-iris
   --sidebar-primary-foreground: oklch(1 0 0);
   --sidebar-accent: #e8e5ff;
   --sidebar-accent-foreground: #312e81;
-  --sidebar-border: oklch(0 0 0);
+  --sidebar-border: oklch(0.86 0.025 278);
   --sidebar-ring: oklch(0.7853 0.1041 274.7134);
   --background: oklch(0.9789 0.0082 121.6272);
   --foreground: oklch(0 0 0);
-  --shadow-2xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.03);
-  --shadow-xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.03);
-  --shadow-sm: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-md: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 2px 4px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-lg: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 4px 6px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 8px 10px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-2xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.13);
+  --shadow-2xs: 0 1px 2px color-mix(in srgb, var(--foreground) 4%, transparent);
+  --shadow-xs: 0 1px 3px color-mix(in srgb, var(--foreground) 6%, transparent);
+  --shadow-sm:
+    0 1px 3px color-mix(in srgb, var(--foreground) 6%, transparent),
+    0 1px 2px -1px color-mix(in srgb, var(--foreground) 5%, transparent);
+  --shadow:
+    0 1px 3px color-mix(in srgb, var(--foreground) 6%, transparent),
+    0 2px 4px -1px color-mix(in srgb, var(--foreground) 5%, transparent);
+  --shadow-md:
+    0 2px 5px color-mix(in srgb, var(--foreground) 7%, transparent),
+    0 4px 8px -2px color-mix(in srgb, var(--foreground) 6%, transparent);
+  --shadow-lg:
+    0 4px 10px color-mix(in srgb, var(--foreground) 8%, transparent),
+    0 8px 16px -4px color-mix(in srgb, var(--foreground) 7%, transparent);
+  --shadow-xl:
+    0 8px 18px color-mix(in srgb, var(--foreground) 9%, transparent),
+    0 14px 28px -6px color-mix(in srgb, var(--foreground) 8%, transparent);
+  --shadow-2xl: 0 16px 40px color-mix(in srgb, var(--foreground) 12%, transparent);
 }
 
 .dark:root[data-theme-preset="suncrow-iris"] {
-  --background: oklch(0 0 0);
+  --background: oklch(0.13 0.01 280);
   --foreground: oklch(1 0 0);
-  --card: oklch(0.2455 0.0217 257.2823);
+  --card: oklch(0.22 0.02 280);
   --card-foreground: oklch(1 0 0);
-  --popover: oklch(0.2455 0.0217 257.2823);
+  --popover: oklch(0.28 0.02 280);
   --popover-foreground: oklch(1 0 0);
   --primary: oklch(0.6801 0.1583 276.9349);
   --primary-foreground: oklch(0 0 0);
@@ -62,28 +72,28 @@ value: suncrow-iris
   --accent: oklch(0.879 0.1534 91.6054);
   --accent-foreground: oklch(0 0 0);
   --destructive: oklch(0.7106 0.1661 22.2162);
-  --border: oklch(0.4459 0 0);
-  --input: rgb(255 255 255 / 14%);
+  --border: oklch(1 0 0 / 14%);
+  --input: rgb(255 255 255 / 18%);
   --ring: oklch(0.6801 0.1583 276.9349);
   --chart-1: oklch(0.6801 0.1583 276.9349);
   --chart-2: oklch(0.7845 0.1325 181.912);
   --chart-3: oklch(0.879 0.1534 91.6054);
   --chart-4: oklch(0.7253 0.1752 349.7607);
   --chart-5: oklch(0.8003 0.1821 151.711);
-  --sidebar: oklch(0 0 0);
+  --sidebar: oklch(0.12 0.01 280);
   --sidebar-foreground: oklch(1 0 0);
   --sidebar-primary: oklch(0.6801 0.1583 276.9349);
   --sidebar-primary-foreground: oklch(0 0 0);
   --sidebar-accent: #302c55;
   --sidebar-accent-foreground: #c7c4ff;
-  --sidebar-border: oklch(1 0 0);
+  --sidebar-border: oklch(1 0 0 / 12%);
   --sidebar-ring: oklch(0.6801 0.1583 276.9349);
-  --shadow-2xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.03);
-  --shadow-xs: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.03);
-  --shadow-sm: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 1px 2px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-md: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 2px 4px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-lg: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 4px 6px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.05), 0px 8px 10px -1px hsl(0 0% 10.1961% / 0.05);
-  --shadow-2xl: 0px 0px 0px 0px hsl(0 0% 10.1961% / 0.13);
+  --shadow-2xs: 0 1px 2px rgb(0 0 0 / 28%);
+  --shadow-xs: 0 1px 3px rgb(0 0 0 / 32%);
+  --shadow-sm: 0 1px 3px rgb(0 0 0 / 36%), 0 1px 2px -1px rgb(0 0 0 / 30%);
+  --shadow: 0 1px 3px rgb(0 0 0 / 36%), 0 2px 4px -1px rgb(0 0 0 / 30%);
+  --shadow-md: 0 2px 5px rgb(0 0 0 / 38%), 0 4px 8px -2px rgb(0 0 0 / 32%);
+  --shadow-lg: 0 4px 10px rgb(0 0 0 / 40%), 0 8px 16px -4px rgb(0 0 0 / 34%);
+  --shadow-xl: 0 8px 18px rgb(0 0 0 / 44%), 0 14px 28px -6px rgb(0 0 0 / 38%);
+  --shadow-2xl: 0 16px 40px rgb(0 0 0 / 52%);
 }

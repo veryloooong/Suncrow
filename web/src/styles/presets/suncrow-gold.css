@@ -10,7 +10,7 @@ value: suncrow-gold
   --card-foreground: var(--foreground);
   --popover: #fffdfa;
   --popover-foreground: var(--foreground);
-  --primary: #9a5a08;
+  --primary: #8a4f05;
   --primary-foreground: #fffaf2;
   --secondary: #eee2ce;
   --secondary-foreground: #3a2a16;
@@ -29,7 +29,7 @@ value: suncrow-gold
   --chart-5: #5b5142;
   --sidebar: #f0e4d0;
   --sidebar-foreground: #2b2013;
-  --sidebar-primary: #9a5a08;
+  --sidebar-primary: #8a4f05;
   --sidebar-primary-foreground: #fff8ea;
   --sidebar-accent: #f3ddb7;
   --sidebar-accent-foreground: #653604;
@@ -38,11 +38,11 @@ value: suncrow-gold
 }
 
 .dark:root[data-theme-preset="suncrow-gold"] {
-  --background: #080706;
+  --background: #070605;
   --foreground: #f3eadc;
-  --card: #100d09;
+  --card: #110e0a;
   --card-foreground: var(--foreground);
-  --popover: #17120c;
+  --popover: #1b1610;
   --popover-foreground: var(--foreground);
   --primary: #e8ad58;
   --primary-foreground: #221304;
@@ -61,7 +61,7 @@ value: suncrow-gold
   --chart-3: #f2c14e;
   --chart-4: #fb7185;
   --chart-5: #d6d3d1;
-  --sidebar: #0b0806;
+  --sidebar: #0a0806;
   --sidebar-foreground: #f0e5d3;
   --sidebar-primary: #e8ad58;
   --sidebar-primary-foreground: #1b1004;

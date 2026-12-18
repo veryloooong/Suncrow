@@ -1,4 +1,4 @@
-# 内网代理落地状态（2026-12-11）
+# 内网代理落地状态（2026-12-18）
 
 本稿描述“内网代理 / 远程 Agent”当前实现状态；协议、数据模型和验收细节以
 [remote-agent.md](remote-agent.md) 为准。
@@ -73,6 +73,15 @@ preflight、worker/tunnel 双绑定、远程执行、TaskFS、受控 egress、�
   Server 2008 R2 SP1 / 2012 R2，仅 tunnel、无 Docker/TaskFS/pivot；
   `scripts/build-legacy-agent.sh` 输出 Windows/Linux zip，Release 工作流
   同步发布 `suncrow-legacy-*.zip`。
+- **Agent 回连代理**：`enroll` / `link` / `install-service` 支持 `--proxy`
+  （或专用环境变量 `SUNCROW_CONNECT_PROXY`）与可选 `--persist-proxy`，覆盖
+  `socks5://`、`socks5h://`、`http://`、`https://` 及 `direct`；代理只承载
+  Agent→Panel 控制链路的 TCP 隧道，TLS 1.3 + mTLS + CA pin 不变。modern 与
+  legacy、Linux 与 Windows 同步实现；默认不落盘，`--persist-proxy` 才写入受
+  数据目录 ACL 保护的 `agent.json.connect_proxy`；`install-service` 不把代理
+  写进 systemd unit / Windows 服务命令行。面板安装 Dialog 支持可选回连代理，
+  命令按 shell/PowerShell 转义；短安装脚本所需代理仅按 token 哈希缓存在
+  panel 进程内存（15 分钟 TTL，enroll 成功后删除，不入库/日志/DTO）。
 - **Windows 数据目录 ACL**：`enroll`、`link`、`install-service` 和 Service
   启动时自动移除继承权限，只保留 SYSTEM/Administrators 完全控制；私钥、
   pivot 证书和 token 文件不再依赖操作员手工 `icacls`。
@@ -131,6 +140,25 @@ preflight、worker/tunnel 双绑定、远程执行、TaskFS、受控 egress、�
 
 ## 验证状态
 
+- 2026-12-18 完成 Agent 回连代理：新增 `link/proxy.go`（SOCKS5/SOCKS5h +
+  HTTP CONNECT Basic，纯标准库）及 legacy 镜像；`DialUpgrade`/`HTTPClient`
+  接入统一拨号器；modern/legacy CLI、服务安装、`agent.json.connect_proxy`、
+  面板安装命令生成、UI 安装 Dialog 与 i18n 全部接入。Kali 上
+  `go test ./link ./agent/linkclient ./cmd/suncrow-runner ./server`、
+  `go build ./server ./cmd/...`、Windows amd64 交叉编译、legacy
+  `go test ./...` 与 Windows 构建均通过；前端 `test:i18n`、`tsc --noEmit`、
+  `biome check` 与 `next build` 通过。补齐协议边界测试（SOCKS5 各 REP
+  错误/截断应答/IPv6 目标、HTTP CONNECT 403/502/响应后附着字节、HTTPS 代理
+  TLS 校验）、enrollment-token API 的 PG 集成测试（非法代理 400 不创建 token、
+  direct/空值不加 `--proxy`、有效代理写入命令与内存缓存且数据库只存哈希）、
+  `install-service` 参数校验测试（拒绝未持久化的 `--proxy`、拒绝无代理的
+  `--persist-proxy`、非法代理不写 `agent.json`/systemd unit），以及
+  `go test -race ./link ./agent/linkclient` 与 `go vet`。Kali 隔离临时面板
+  端到端通过：modern Linux 经认证 SOCKS5、legacy Linux 经 HTTP CONNECT
+  Basic 完成 enroll → 批准 → online → 重启后经持久化代理重连；不带持久化
+  重启回到直连；错误凭据、关闭端口、非法 scheme 明确失败且不直连；代理
+  不可达时 `link` 持续重试且不绕过代理上线。真实 Windows 服务与真实企业
+  代理/防火墙现场验收待补。
 - 2026-12-11 完成 legacy 通道：新增独立 `legacy/agent` Go 1.20 模块，
   `go build ./...`、`go test ./...`（含 wire 兼容、reservation 校验和
   CONNECT 转发）通过；Windows amd64 产物为 PE32+ Windows 6.1。使用 Kali

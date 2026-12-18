@@ -66,6 +66,10 @@ func decodeProxyBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+type proxyEnrollmentTokenRequest struct {
+	ProxyURL string `json:"proxy_url"`
+}
+
 func (s *Server) proxyListNodes(w http.ResponseWriter, r *http.Request) {
 	store := s.proxyNodeStore()
 	if store == nil {
@@ -132,6 +136,25 @@ func (s *Server) proxyEnrollmentToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, "agent link is disabled")
 		return
 	}
+	var req proxyEnrollmentTokenRequest
+	if r.Body != nil {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "read request body: "+err.Error())
+			return
+		}
+		if strings.TrimSpace(string(raw)) != "" {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+		}
+	}
+	normalizedProxy, err := link.NormalizeProxy(req.ProxyURL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid proxy_url: "+err.Error())
+		return
+	}
 	ca, err := s.ensureAgentCA()
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "agent-link CA unavailable")
@@ -147,6 +170,9 @@ func (s *Server) proxyEnrollmentToken(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeProxyError(w, err)
 		return
+	}
+	if normalizedProxy != "" {
+		s.agentEnrollProxies.put(link.TokenHash(token), normalizedProxy, enrollment.ExpiresAt)
 	}
 	in := s.proxyEnrollmentCommandInput(r, enrollment, token, ca)
 	commands := buildProxyEnrollmentCommands(in)
@@ -215,6 +241,7 @@ func (s *Server) proxyEnrollmentCommandInput(r *http.Request, enrollment *db.Pro
 		CAFingerprint:   ca.Fingerprint(),
 		DataDirLinux:    dataDirLinux,
 		DataDirWindows:  dataDirWindows,
+		ProxyURL:        s.agentEnrollProxies.get(link.TokenHash(token)),
 		WorkerMode:      enrollment.ExecutionMode == "worker",
 		LinuxChecksums:  linuxSums,
 		WindowsChecksum: windowsSum,

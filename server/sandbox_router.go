@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -178,7 +179,14 @@ func (r *routingSandboxClient) route(ctx context.Context, taskID string) (*db.Ta
 	if err != nil || id <= 0 {
 		return nil, db.ErrTaskExecutionInvalid
 	}
-	return r.s.taskExecutionStore().ExecutionRoute(ctx, id)
+	if r.s == nil || r.s.m == nil {
+		return nil, db.ErrTaskExecutionNotFound
+	}
+	store := r.s.taskExecutionStore()
+	if store == nil {
+		return nil, db.ErrTaskExecutionNotFound
+	}
+	return store.ExecutionRoute(ctx, id)
 }
 
 func (r *routingSandboxClient) workerClient(workerID string) (*sandbox.Client, error) {
@@ -200,6 +208,250 @@ func (r *routingSandboxClient) workerClient(workerID string) (*sandbox.Client, e
 	client := sandbox.NewClientWithTransport("http://worker", sandbox.LinkRunnerToken, tr)
 	r.remote[workerID] = client
 	return client, nil
+}
+
+// sandboxClientAdmin is the optional runner-side admin surface implemented by
+// *sandbox.Client. Keeping it optional lets test stubs and older deployments
+// continue to satisfy SandboxClient.
+type sandboxClientAdmin interface {
+	SandboxInventory(ctx context.Context, taskID string, withStats bool) (sandbox.SandboxInventoryResponse, error)
+	RecreateTaskSandbox(ctx context.Context, taskID string, clearWorkspace bool) (sandbox.SandboxTaskRecreateResponse, error)
+	PruneSandboxes(ctx context.Context) (sandbox.SandboxPruneResult, error)
+}
+
+type sandboxRunnerHandle struct {
+	key    string
+	client SandboxClient
+	admin  sandboxClientAdmin
+}
+
+// sandboxRunners returns the local runner (when configured) followed by every
+// online worker runner.
+func (r *routingSandboxClient) sandboxRunners() []sandboxRunnerHandle {
+	var out []sandboxRunnerHandle
+	if r.local != nil {
+		h := sandboxRunnerHandle{key: "local", client: r.local}
+		h.admin, _ = r.local.(sandboxClientAdmin)
+		out = append(out, h)
+	}
+	for _, wid := range r.s.onlineWorkerIDs() {
+		c, err := r.workerClient(wid)
+		if err != nil {
+			continue
+		}
+		out = append(out, sandboxRunnerHandle{key: wid, client: c, admin: c})
+	}
+	return out
+}
+
+func (r *routingSandboxClient) SandboxStatus(ctx context.Context, withStats bool) (sandbox.SandboxStatusResponse, error) {
+	out := sandbox.SandboxStatusResponse{
+		CollectedAt: time.Now().UTC().Format(time.RFC3339),
+		Runners:     []sandbox.SandboxRunnerStatus{},
+	}
+	for _, h := range r.sandboxRunners() {
+		st := sandbox.SandboxRunnerStatus{Key: h.key, Containers: []sandbox.SandboxContainerInfo{}}
+		if h.admin == nil {
+			st.Error = sandbox.ErrUnsupported.Error()
+			out.Runners = append(out.Runners, st)
+			continue
+		}
+		resp, err := h.admin.SandboxInventory(ctx, "", withStats)
+		if err != nil {
+			st.Error = err.Error()
+			out.Runners = append(out.Runners, st)
+			continue
+		}
+		st.OK = true
+		st.Version = resp.Version
+		st.RunnerID = resp.RunnerID
+		st.Workers = resp.Workers
+		st.Running = resp.Running
+		st.Stopped = resp.Stopped
+		st.TaskNetworkPool = resp.TaskNetworkPool
+		for _, c := range resp.Containers {
+			c.RunnerKey = h.key
+			st.Containers = append(st.Containers, c)
+		}
+		out.Runners = append(out.Runners, st)
+	}
+	return out, nil
+}
+
+func (r *routingSandboxClient) TaskSandbox(ctx context.Context, taskID string, withStats bool) (sandbox.SandboxTaskStatusResponse, error) {
+	out := sandbox.SandboxTaskStatusResponse{
+		TaskID:     taskID,
+		Containers: []sandbox.SandboxContainerInfo{},
+	}
+	for _, h := range r.sandboxRunners() {
+		if h.admin == nil {
+			if out.Error == "" {
+				out.Error = sandbox.ErrUnsupported.Error()
+			}
+			continue
+		}
+		resp, err := h.admin.SandboxInventory(ctx, taskID, withStats)
+		if err != nil {
+			if out.Error == "" {
+				out.Error = err.Error()
+			}
+			continue
+		}
+		out.Available = true
+		for _, c := range resp.Containers {
+			c.RunnerKey = h.key
+			out.Containers = append(out.Containers, c)
+		}
+	}
+	return out, nil
+}
+
+// RecreateTaskSandbox rebuilds the worker where this task's containers live.
+// It prefers the task's execution route and falls back to scanning runners so
+// a paused task whose binding was released can still be cleaned up.
+func (r *routingSandboxClient) RecreateTaskSandbox(ctx context.Context, taskID string, clearWorkspace bool) error {
+	try := func(admin sandboxClientAdmin) (bool, error) {
+		if admin == nil {
+			return false, nil
+		}
+		_, err := admin.RecreateTaskSandbox(ctx, taskID, clearWorkspace)
+		if err == nil {
+			return true, nil
+		}
+		if errors.Is(err, sandbox.ErrNotFound) || errors.Is(err, sandbox.ErrUnsupported) {
+			return false, nil
+		}
+		return false, err
+	}
+	if route, err := r.route(ctx, taskID); err == nil && route.WorkerID != "" {
+		if c, cerr := r.workerClient(route.WorkerID); cerr == nil {
+			if ok, err := try(c); ok {
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
+	}
+	for _, h := range r.sandboxRunners() {
+		if ok, err := try(h.admin); ok {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	return sandbox.ErrNotFound
+}
+
+// DeleteTaskSandbox removes the task's sandbox resources wherever they live.
+// It is idempotent: no matching resources is a success.
+func (r *routingSandboxClient) DeleteTaskSandbox(ctx context.Context, taskID string) error {
+	found := false
+	var hardErr error
+	tryDelete := func(c SandboxClient) {
+		if c == nil || found {
+			return
+		}
+		_, err := c.Delete(ctx, taskID)
+		if err == nil {
+			found = true
+			return
+		}
+		if errors.Is(err, sandbox.ErrNotFound) {
+			return
+		}
+		if hardErr == nil {
+			hardErr = err
+		}
+	}
+	routedKey := ""
+	if route, err := r.route(ctx, taskID); err == nil && route.WorkerID != "" {
+		routedKey = route.WorkerID
+		c, cerr := r.workerClient(route.WorkerID)
+		if cerr != nil {
+			// The route is authoritative for where this task runs. Reporting
+			// success while its worker is offline would hide undeleted
+			// resources; scanning other runners cannot remove them.
+			return fmt.Errorf("delete task %s sandbox: worker %s is offline: %w", taskID, route.WorkerID, cerr)
+		}
+		tryDelete(c)
+	}
+	if found {
+		return nil
+	}
+	for _, h := range r.sandboxRunners() {
+		if found {
+			break
+		}
+		if h.key == routedKey {
+			continue
+		}
+		if h.admin != nil {
+			if inv, err := h.admin.SandboxInventory(ctx, taskID, false); err == nil && len(inv.Containers) == 0 {
+				continue
+			}
+		}
+		tryDelete(h.client)
+	}
+	if found {
+		return nil
+	}
+	return hardErr
+}
+
+// PruneSandboxes removes sandbox resources of tasks that are missing or no
+// longer active, then asks every runner to sweep untracked/stopped containers
+// and orphan networks.
+func (r *routingSandboxClient) PruneSandboxes(ctx context.Context) (sandbox.SandboxPruneResult, error) {
+	var total sandbox.SandboxPruneResult
+	for _, h := range r.sandboxRunners() {
+		if h.admin == nil {
+			continue
+		}
+		inv, err := h.admin.SandboxInventory(ctx, "", false)
+		if err != nil {
+			total.Errors = append(total.Errors, h.key+": "+err.Error())
+			continue
+		}
+		counts := map[string]int{}
+		for _, c := range inv.Containers {
+			counts[c.TaskID]++
+		}
+		for tid, n := range counts {
+			if !r.shouldPruneTaskResources(tid) {
+				continue
+			}
+			_, derr := h.client.Delete(ctx, tid)
+			if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
+				total.Errors = append(total.Errors, fmt.Sprintf("%s task %s: %v", h.key, tid, derr))
+				continue
+			}
+			if derr == nil {
+				total.Containers += n
+			}
+		}
+		pruned, perr := h.admin.PruneSandboxes(ctx)
+		if perr != nil {
+			total.Errors = append(total.Errors, h.key+": "+perr.Error())
+			continue
+		}
+		total.Containers += pruned.Containers
+		total.Networks += pruned.Networks
+		total.Errors = append(total.Errors, pruned.Errors...)
+	}
+	return total, nil
+}
+
+func (r *routingSandboxClient) shouldPruneTaskResources(taskID string) bool {
+	t, ok := r.s.m.Task(taskID)
+	if !ok {
+		return true
+	}
+	switch r.s.resolvedTaskStatus(t) {
+	case "running", "queued", "paused":
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *Server) onlineWorkerIDs() []string {
@@ -242,3 +494,5 @@ func (s *Server) openAgentHTTPStream(ctx context.Context, nodeID string) (net.Co
 
 var _ SandboxClient = (*routingSandboxClient)(nil)
 var _ TaskFSProvider = (*routingSandboxClient)(nil)
+var _ SandboxAdminStatus = (*routingSandboxClient)(nil)
+var _ SandboxAdminOperator = (*routingSandboxClient)(nil)

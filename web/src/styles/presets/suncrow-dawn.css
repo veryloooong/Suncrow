@@ -38,11 +38,11 @@ value: suncrow-dawn
 }
 
 .dark:root[data-theme-preset="suncrow-dawn"] {
-  --background: #140d11;
+  --background: #120c0f;
   --foreground: #f4e6e8;
-  --card: #1a1116;
+  --card: #1c1318;
   --card-foreground: var(--foreground);
-  --popover: #22161c;
+  --popover: #251920;
   --popover-foreground: var(--foreground);
   --primary: #f29aaf;
   --primary-foreground: #35101b;
@@ -61,7 +61,7 @@ value: suncrow-dawn
   --chart-3: #b89be6;
   --chart-4: #6fc0a4;
   --chart-5: #e8c36b;
-  --sidebar: #170f13;
+  --sidebar: #150e12;
   --sidebar-foreground: #f2e2e5;
   --sidebar-primary: #f29aaf;
   --sidebar-primary-foreground: #35101b;

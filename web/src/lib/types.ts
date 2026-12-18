@@ -2534,6 +2534,72 @@ export interface ToolEnvironment {
   worker_image_source: string;
 }
 
+// ---- Sandbox management ----
+export interface SandboxContainerInfo {
+  task_id: string;
+  component: string;
+  container_id: string;
+  name?: string;
+  state: string;
+  status?: string;
+  image?: string;
+  created_at?: string;
+  runner_id?: string;
+  runner_key?: string;
+  cpu_percent?: number;
+  memory_bytes?: number;
+  memory_limit_bytes?: number;
+  pids?: number;
+  tracked: boolean;
+}
+
+export interface TaskNetworkPoolStatus {
+  cidr: string;
+  subnet_bits: number;
+  capacity: number;
+  used: number;
+}
+
+export interface SandboxRunnerStatus {
+  key: string;
+  ok: boolean;
+  error?: string;
+  version?: string;
+  runner_id?: string;
+  workers: number;
+  running: number;
+  stopped: number;
+  containers: SandboxContainerInfo[];
+  task_network_pool?: TaskNetworkPoolStatus;
+}
+
+export interface SandboxStatusResponse {
+  mode: "required" | "off" | string;
+  collected_at: string;
+  runners: SandboxRunnerStatus[];
+}
+
+export interface SandboxTaskStatusResponse {
+  task_id: string;
+  task_status?: string;
+  mode?: "required" | "off" | string;
+  available: boolean;
+  containers: SandboxContainerInfo[];
+  error?: string;
+}
+
+export interface SandboxTaskRecreateResponse {
+  ok: boolean;
+  task_id: string;
+  clear_workspace: boolean;
+}
+
+export interface SandboxPruneResult {
+  containers: number;
+  networks: number;
+  errors?: string[];
+}
+
 // ---- Stats ----
 export interface Stats {
   assets: number;

@@ -82,7 +82,7 @@ func (b *DockerBackend) SweepOrphanNetworks(ctx context.Context) (int, error) {
 			break
 		}
 		if !strings.HasPrefix(network.Name, b.cfg.TaskNetPrefix) ||
-			network.Labels[LabelManagedBy] != ManagedByRunner {
+			!b.ownsManaged(network.Labels) {
 			continue
 		}
 		taskID := strings.TrimPrefix(network.Name, b.cfg.TaskNetPrefix)
@@ -125,7 +125,7 @@ func (b *DockerBackend) sweepOrphanNetwork(ctx context.Context, network dockerNe
 	if !found || len(info.Containers) > 0 {
 		return false, nil
 	}
-	if info.Labels[LabelManagedBy] != ManagedByRunner || info.Labels[LabelTask] != taskID {
+	if !b.ownsManaged(info.Labels) || info.Labels[LabelTask] != taskID {
 		return false, nil
 	}
 	deleteRef := info.ID

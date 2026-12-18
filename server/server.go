@@ -66,19 +66,20 @@ type Server struct {
 	dataDir  string // runtime data root; scan artifacts and the local node token live here
 	keyDir   string // private key root; agent-link CA lives under keyDir/agent-ca
 
-	agentCAMu        sync.Mutex
-	agentCA          *link.CA
-	agentListenAddr  string
-	agentPublicURL   string
-	agentBinaryDir   string
-	agentServerNames []string
-	agentServerIPs   []string
-	agentEnrollLimit *loginLimiter
-	agentReaperOnce  sync.Once
-	agentLinksMu     sync.Mutex
-	agentLinks       map[string]*agentLinkSession
-	agentAckMu       sync.Mutex
-	agentAcks        map[string]chan link.EgressAck
+	agentCAMu          sync.Mutex
+	agentCA            *link.CA
+	agentListenAddr    string
+	agentPublicURL     string
+	agentBinaryDir     string
+	agentServerNames   []string
+	agentServerIPs     []string
+	agentEnrollLimit   *loginLimiter
+	agentReaperOnce    sync.Once
+	agentLinksMu       sync.Mutex
+	agentLinks         map[string]*agentLinkSession
+	agentAckMu         sync.Mutex
+	agentAcks          map[string]chan link.EgressAck
+	agentEnrollProxies enrollProxyCache
 
 	// scanPublicURL is the public base URL written into remote scan-node
 	// install commands. It must be reachable by the node, not just by the
@@ -975,6 +976,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/logs", perm.SystemAdmin, s.getLogs)
 	s.handle(mux, "GET /api/logs/history", perm.SystemAdmin, s.getLogsHistory)
 	s.handle(mux, "GET /api/logs/stream", perm.SystemAdmin, s.streamLogs)
+	s.handle(mux, "GET /api/sandbox/status", perm.SystemAdmin, s.sandboxStatus)
+	s.handle(mux, "POST /api/sandbox/prune", perm.SystemAdmin, s.pruneSandboxes)
+	s.handle(mux, "GET /api/sandbox/tasks/{id}", perm.View, s.taskSandboxStatus)
+	s.handle(mux, "POST /api/sandbox/tasks/{id}/recreate", perm.Operate, s.recreateTaskSandbox)
+	s.handle(mux, "DELETE /api/sandbox/tasks/{id}", perm.Operate, s.deleteTaskSandbox)
 
 	s.handle(mux, "GET /api/tasks", perm.View, s.listTasks)
 	s.handle(mux, "POST /api/tasks", perm.Operate, s.createTask)

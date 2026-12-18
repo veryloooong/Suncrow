@@ -19,6 +19,7 @@ import (
 	"time"
 
 	agent "github.com/LCUstiEcho/suncrow-legacy-agent/agent"
+	"github.com/LCUstiEcho/suncrow-legacy-agent/link"
 )
 
 var version = "dev"
@@ -95,9 +96,14 @@ func runEnroll(args []string) error {
 	serverName := fs.String("server-name", envOr("SUNCROW_AGENT_SERVER_NAME", ""), "TLS server name (defaults to the --panel host)")
 	labelsRaw := fs.String("labels", envOr("SUNCROW_AGENT_LABELS", ""), "comma-separated scheduling labels, e.g. network=office")
 	capacity := fs.Int("capacity", envInt("SUNCROW_AGENT_CAPACITY"), "reported capacity (0 uses the node record)")
+	proxy := fs.String("proxy", envOr("SUNCROW_CONNECT_PROXY", ""), "outbound proxy for agent link (socks5://, socks5h://, http://, https://, or direct)")
+	persistProxy := fs.Bool("persist-proxy", false, "persist the outbound proxy in agent.json for later link/service runs")
 	runAfter := fs.Bool("run", true, "start the persistent link after enrollment")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *persistProxy && strings.TrimSpace(*proxy) == "" {
+		return fmt.Errorf("--persist-proxy requires --proxy or SUNCROW_CONNECT_PROXY")
 	}
 	if err := secureAgentDataDir(*dataDir); err != nil {
 		return fmt.Errorf("secure agent data directory: %w", err)
@@ -124,12 +130,17 @@ func runEnroll(args []string) error {
 		Version:       version,
 		Labels:        parseAgentLabels(*labelsRaw),
 		Capacity:      *capacity,
+		Proxy:         *proxy,
+		PersistProxy:  *persistProxy,
 	})
 	if err != nil {
 		return err
 	}
 	log.Printf("[agent] enrolled runner=%s name=%s mode=%s channel=%s data=%s",
 		identity.RunnerID, identity.Name, identity.ExecutionMode, identity.BuildChannel, *dataDir)
+	if strings.TrimSpace(*proxy) != "" {
+		log.Printf("[agent] outbound proxy %s (persisted=%t)", link.RedactProxy(*proxy), *persistProxy)
+	}
 	if !*runAfter {
 		return nil
 	}
@@ -139,6 +150,7 @@ func runEnroll(args []string) error {
 		ServerName: *serverName,
 		Version:    version,
 		StartedAt:  time.Now(),
+		Proxy:      *proxy,
 	})
 }
 
@@ -146,11 +158,21 @@ func runLink(args []string) error {
 	fs := flag.NewFlagSet("link", flag.ExitOnError)
 	dataDir := fs.String("data-dir", envOr("SUNCROW_AGENT_DATA_DIR", defaultAgentDataDir()), "agent identity/data directory")
 	serverName := fs.String("server-name", envOr("SUNCROW_AGENT_SERVER_NAME", ""), "TLS server name (defaults to the stored panel host)")
+	proxy := fs.String("proxy", envOr("SUNCROW_CONNECT_PROXY", ""), "outbound proxy for agent link (socks5://, socks5h://, http://, https://, or direct)")
+	persistProxy := fs.Bool("persist-proxy", false, "persist the outbound proxy in agent.json")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if err := secureAgentDataDir(*dataDir); err != nil {
 		return fmt.Errorf("secure agent data directory: %w", err)
+	}
+	if *persistProxy {
+		if strings.TrimSpace(*proxy) == "" {
+			return fmt.Errorf("--persist-proxy requires --proxy or SUNCROW_CONNECT_PROXY")
+		}
+		if err := agent.SaveConnectProxy(*dataDir, *proxy); err != nil {
+			return err
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -159,6 +181,7 @@ func runLink(args []string) error {
 		ServerName: *serverName,
 		Version:    version,
 		StartedAt:  time.Now(),
+		Proxy:      *proxy,
 	})
 }
 

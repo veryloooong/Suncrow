@@ -100,18 +100,15 @@
 }
 
 /* Navigation: a quiet rail, a tinted active row and a single warm signal. */
-:root[data-theme-preset]:not([data-theme-preset="default"]) [data-slot="sidebar-content"] [data-slot="sidebar-menu"] {
+:root[data-theme-family="suncrow"] [data-slot="sidebar-content"] [data-slot="sidebar-menu"] {
   gap: 3px;
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
-  [data-collapsible="icon"]
-  [data-slot="sidebar-content"]
-  [data-slot="sidebar-menu"] {
+:root[data-theme-family="suncrow"] [data-collapsible="icon"] [data-slot="sidebar-content"] [data-slot="sidebar-menu"] {
   gap: 1px;
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"]) [data-slot="sidebar-menu-button"][data-active="true"] {
+:root[data-theme-family="suncrow"] [data-slot="sidebar-menu-button"][data-active="true"] {
   position: relative;
   background-image: linear-gradient(
     90deg,
@@ -126,7 +123,7 @@
   color: var(--sidebar-foreground);
 }
 
-:root[data-theme-preset].dark:not([data-theme-preset="default"]) [data-slot="sidebar-menu-button"][data-active="true"] {
+:root[data-theme-family="suncrow"].dark [data-slot="sidebar-menu-button"][data-active="true"] {
   background-image: linear-gradient(
     90deg,
     color-mix(in srgb, var(--sidebar-primary) 18%, transparent),
@@ -139,8 +136,7 @@
     0 0 0 1px color-mix(in srgb, var(--sidebar-primary) 22%, transparent);
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
-  [data-slot="sidebar-menu-button"][data-active="true"]::before {
+:root[data-theme-family="suncrow"] [data-slot="sidebar-menu-button"][data-active="true"]::before {
   position: absolute;
   top: 7px;
   bottom: 7px;
@@ -152,10 +148,7 @@
   content: "";
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
-  [data-slot="sidebar-content"]
-  [data-slot="sidebar-menu-button"]
-  .nav-icon {
+:root[data-theme-family="suncrow"] [data-slot="sidebar-content"] [data-slot="sidebar-menu-button"] .nav-icon {
   width: 18px;
   height: 18px;
   opacity: 0.66;
@@ -165,7 +158,7 @@
     filter 150ms ease;
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
+:root[data-theme-family="suncrow"]
   [data-slot="sidebar-content"]
   [data-slot="sidebar-menu-button"]:not([data-active="true"]):hover
   .nav-icon {
@@ -173,7 +166,7 @@
   color: var(--sidebar-foreground);
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
+:root[data-theme-family="suncrow"]
   [data-collapsible="icon"]
   [data-slot="sidebar-content"]
   [data-slot="sidebar-menu-button"]
@@ -182,7 +175,7 @@
   height: 16px;
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
+:root[data-theme-family="suncrow"]
   [data-slot="sidebar-content"]
   [data-slot="sidebar-menu-button"][data-active="true"]
   .nav-icon {
@@ -191,10 +184,7 @@
   filter: drop-shadow(0 0 7px color-mix(in srgb, var(--sidebar-primary) 38%, transparent));
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
-  [data-slot="sidebar-content"]
-  [data-slot="sidebar-menu-button"]
-  > span {
+:root[data-theme-family="suncrow"] [data-slot="sidebar-content"] [data-slot="sidebar-menu-button"] > span {
   font-size: 14px;
   font-weight: 500;
   letter-spacing: 0.012em;
@@ -202,23 +192,18 @@
   transition: color 150ms ease;
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
-  [data-slot="sidebar-content"]
-  [data-slot="sidebar-menu-button"]:hover
-  > span {
+:root[data-theme-family="suncrow"] [data-slot="sidebar-content"] [data-slot="sidebar-menu-button"]:hover > span {
   color: var(--sidebar-foreground);
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
+:root[data-theme-family="suncrow"]
   [data-slot="sidebar-content"]
   [data-slot="sidebar-menu-button"][data-active="true"]
   > span {
   color: var(--sidebar-foreground);
 }
 
-:root[data-theme-preset]:not([data-theme-preset="default"])
-  [data-slot="sidebar-content"]
-  [data-slot="sidebar-group-label"] {
+:root[data-theme-family="suncrow"] [data-slot="sidebar-content"] [data-slot="sidebar-group-label"] {
   height: 1.75rem;
   font-size: 11px;
   font-weight: 600;

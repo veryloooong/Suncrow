@@ -349,7 +349,9 @@ sudo ./suncrow-runner enroll \
 节点记录已有标签时必须与其完全一致，记录为空时才允许代理首次自报（仍需人工
 批准）；`--capacity` 为 0 时使用节点记录值。当前二进制提供
 `pivot-fingerprint`、`install-service` / `uninstall-service`；尚未提供
-`doctor`、`rotate-cert` 子命令。
+`doctor`、`rotate-cert` 子命令。回连默认直连；内网出站受限时可使用
+`--proxy` / `--persist-proxy`（SOCKS5 / HTTP CONNECT，见 51 节），无需再
+手搭 SSH 隧道。
 
 面板生成安装命令时提供两种形态：
 
@@ -756,6 +758,11 @@ agent 本地生成密钥对，私钥不出主机；发送 CSR 和 token。面板
 
 证书、私钥、CA 存放在 `--data-dir`，权限 `0600`。
 
+目标主机不能直连 panel agent-link 时，可在 enroll 命令追加 `--proxy`（或设置
+专用环境变量 `SUNCROW_CONNECT_PROXY`），enroll 与后续 link 共用同一出口；
+默认不落盘，显式加 `--persist-proxy` 才写入 `agent.json`。无需操作员手搭
+SSH 隧道；代理协议、持久化和安装流程见 51 节。
+
 ### 8.3 轮换与吊销
 
 - 到期前 30 天开始续期，使用当前证书做 mTLS 认证。
@@ -770,7 +777,8 @@ agent 本地生成密钥对，私钥不出主机；发送 CSR 和 token。面板
 
 - TLS 1.3 + mTLS。
 - agent 到面板一条出站 TCP，默认 8443。
-- 支持 HTTP CONNECT 代理、定制 CA、SNI。
+- 支持经 SOCKS5/SOCKS5h 或 HTTP CONNECT 出站代理到达 panel（可选，见 51 节），
+  以及定制 CA、SNI。
 - agent 必须校验证书或 bootstrap 时固定的 CA 指纹。
 
 ### 9.2 握手
@@ -1562,7 +1570,10 @@ Windows 10/Server 2016），只保留 `tunnel` 模式，不提供 worker/native�
 ### 18.9 网络与安全
 
 - 只出站；Windows Firewall 只需出站规则，不开入站。
-- 支持通过 Basic 认证的 HTTP CONNECT 企业代理连接 panel；NTLM 代理暂不支持。
+- 支持经 SOCKS5/SOCKS5h（无认证或用户名密码）或 HTTP CONNECT（Basic 认证）
+  企业代理连接 panel，覆盖 enroll、link 与断线重连；代理只承载 TCP，
+  mTLS 和 CA pin 不变；`--persist-proxy` 可选落盘，默认只在当前进程内生效；
+  NTLM/Kerberos 代理暂不支持。详见 51 节。
 - `tunnel` 的 egress 只服务已绑定的 `task_id`，不是通用代理；scope 由 panel 的
   control stream `egress_prepare` 消息下发，agent 回 `ack`，并在每次
   `proxy` 流上再次校验 task/revision/scope 后记录拒绝原因。
@@ -2165,6 +2176,7 @@ GET    /v1/tasks/{id}/evidence/blobs/{sha256}
 | ADR-014 | P1 不支持任务改派 | 容器和工作区在远端，静默迁移会丢状态 |
 | ADR-015 | tunnel 只做 TCP egress | 避免通用代理/C2；UDP、raw SYN、BIND、PCAP 显式不支持 |
 | ADR-016 | Windows native 模式放 P3 | PowerShell/AD 工具需要独立沙箱、ACL、Job Object 和证据模型 |
+| ADR-017 | Agent 内置回连代理，持久化显式可选 | 内网常被 FortiGate 等拦截出站，手搭 SSH 隧道不可交付；SOCKS5/SOCKS5h + HTTP CONNECT 覆盖现场代理，仅作用于 Agent→Panel 控制链路，默认不落盘，`--persist-proxy` 才写入受 ACL 保护的 `agent.json`；详见 51 节 |
 
 ## 27. 设计审查：缺口与处理
 
@@ -3039,6 +3051,9 @@ tunnel 模式依赖实时 mTLS link 打开 `proxy` 流；完全隔离网络不�
 ALPN：`https-upgrade` 使用 `http/1.1`，`tls-yamux` 使用 `suncrow-link/1`；
 两者都不启用 HTTP/2。
 
+这里的“代理/relay”指 agent-link 路径上的反向代理或 TCP relay；agent 本地经
+企业正向代理（SOCKS5 / HTTP CONNECT）出站是另一层能力，见 51 节。
+
 禁止在 DMZ relay 终止 mTLS 后用自定义头“声明”agent 身份。relay 必须是 L4
 透传；否则 panel 看到的不是 agent 证书，身份链就断了。
 
@@ -3343,6 +3358,10 @@ POST   /v1/tasks/{id}/release
 POST   /v1/tasks/{id}/exec
 POST   /v1/tasks/{id}/kill
 DELETE /v1/tasks/{id}
+GET    /v1/sandbox
+POST   /v1/sandbox/prune
+GET    /v1/tasks/{id}/sandbox
+POST   /v1/tasks/{id}/sandbox/recreate
 GET    /v1/tasks/{id}/fs/stat
 GET    /v1/tasks/{id}/fs/list
 GET    /v1/tasks/{id}/fs/walk
@@ -3766,9 +3785,10 @@ preflight 必须显示对应阻断原因，不能只显示“agent 在线”。
 下表是目标态参数。当前已实现：`--panel`、`--token`、`--token-file`、
 `--ca-fingerprint`、`--data-dir`、`--execution-mode`、`--build-channel`、
 `--server-name`、`--labels`、`--capacity`、`--backend`、`--egress-listen`、
-`--egress-advertise`、`--run`；其余参数随对应数据面切片落地。当前 CLI 不支持
-用 `--name` 改节点名，名称在面板创建节点时确定；也不支持 `--insecure` 或
-关闭证书校验。
+`--egress-advertise`、`--run`、`--proxy`、`--persist-proxy`；其余参数随对应
+数据面切片落地。当前 CLI 不支持用 `--name` 改节点名，名称在面板创建节点时
+确定；也不支持 `--insecure` 或关闭证书校验。`--proxy` / `--persist-proxy`
+的语义与持久化规则见 51 节，modern 与 legacy 通道均已支持。
 
 | 参数 | 环境变量 | 用于 | 说明 |
 | --- | --- | --- | --- |
@@ -3783,7 +3803,8 @@ preflight 必须显示对应阻断原因，不能只显示“agent 在线”。
 | `--capacity` | `SUNCROW_AGENT_CAPACITY` | enroll | 1–64，默认 1；worker 是任务数，tunnel 是并发 proxy 流数 |
 | `--execution-mode` | `SUNCROW_EXECUTION_MODE` | enroll | `worker` / `tunnel`，创建后不可改；`legacy` 通道只接受 `tunnel` |
 | `--transport` | `SUNCROW_LINK_TRANSPORT` | run | `https-upgrade`/`tls-yamux` |
-| `--proxy` | `HTTPS_PROXY` | run | HTTP CONNECT，Basic 认证 |
+| `--proxy` | `SUNCROW_CONNECT_PROXY` | enroll / link / run / install-service | `socks5://`、`socks5h://`、`http://`、`https://` 或 `direct`；只作用于回连控制链路，不读通用 `HTTPS_PROXY`/`ALL_PROXY`，见 51 节 |
+| `--persist-proxy` | — | enroll / link / run / install-service | 可选；把生效代理写入 `agent.json.connect_proxy`，`--proxy direct` 时清除；不传则不落盘，见 51 节 |
 | `--backend` | `SUNCROW_RUNNER_BACKEND` | worker run | `docker`（P1）/ `kubernetes`（不验收） |
 | `--docker-endpoint` | `DOCKER_HOST` / `SUNCROW_DOCKER_SOCK` | worker run | 只接受 `unix://`；不接受 `npipe://`/`tcp://` |
 | `--worker-image` | `SUNCROW_WORKER_IMAGE` | worker run | 默认固定 digest，不以 `latest` 部署 |
@@ -3837,6 +3858,9 @@ sudo ./suncrow-runner enroll \
    提示“等待操作员批准”。
 6. 操作员批准后，agent 的 `run` 循环从 403 变为 101，状态进入 `online`。
 
+若配置了回连代理，第 2 步的 HTTPS 请求与后续 link 都经同一代理发出（51 节），
+证书、token 和其余校验不变。
+
 token 已用、过期或不匹配时，enroll 失败且不覆盖已有身份。已存在 `agent.json`
 时 enroll 默认拒绝；轮换用 `POST /v1/agent/renew`，不要重新 enroll。
 
@@ -3847,6 +3871,13 @@ token 参数。worker 的 `service install` 可以接收
 `--backend/--docker-endpoint/--worker-image` 等运行参数，并写入
 `agent.json.runtime`；tunnel 不接受这些参数。服务命令行只保留
 `run --data-dir ...`，避免 Windows 服务命令行过长和敏感参数泄漏。
+
+服务运行只读 `agent.json` 和自身命令行，不依赖操作员 shell 的环境变量。
+回连代理不写入 unit 或服务参数：需要服务经代理回连时，在 enroll 或
+`install-service` 时显式传 `--proxy <url> --persist-proxy` 写入
+`agent.json.connect_proxy`，服务启动和重启后自动读取；未持久化则按直连运行。
+`install-service` 只传 `--proxy` 不带 `--persist-proxy` 时直接报错，避免误以为
+服务重启后仍走代理（见 51.4）。
 
 Linux：
 
@@ -4917,6 +4948,10 @@ panel 本地 worker 不是已部署代理节点，不出现在代理节点表和
 - 提供“一键脚本 / 分步命令”切换；分步模式展示第 1 步下载/准备二进制到固定
   路径和第 2 步从固定路径入网、注册并启动服务；
 - 每个命令块独立复制，并显示固定安装路径以及未内置二进制时的手动准备提示；
+- 可选“回连代理”输入（默认留空=直连）：支持 `socks5://`、`socks5h://`、
+  `http://`、`https://`；填写后安装命令追加 `--proxy`，服务安装类命令同时追加
+  `--persist-proxy`；空值时命令与现状完全一致；凭据不回显在日志/审计，输入不
+  写入浏览器本地存储（详见 51.8）；
 - token 过期倒计时（15 分钟），只显示一次；
 - 复制按钮；复制后仍可再次复制，但关闭 Sheet 后不再显示；
 - 提示“命令包含一次性 token，不要发到群聊/工单”。
@@ -6260,6 +6295,285 @@ DB/API，1 名全栈/测试负责 UI、Windows 验收和安全测试；不是 3 
 这五条是 P1 的“不可降级项”。功能可以砍，scope 和审计不能降级；证据能力在 P2
 单独验收。Windows 老系统
 可以单独立项，但不能假装支持。
+
+## 51. Agent 回连代理（SOCKS5 / HTTP CONNECT）
+
+状态：已实现（2026-12-18）。本节约束 `enroll`、`link`/`run` 和
+`install-service` 的出站链路；不改变 tunnel/egress 数据面。modern/legacy、
+Linux/Windows 与面板安装命令/UI 已接入；真实 Windows 服务经企业代理的端到端
+验收仍按 51.9 待补。
+
+### 51.1 背景与目标
+
+内网/子公司主机的出站常被 FortiGate 等设备拦截：只允许经企业代理出网、只放行
+80/443，或对未知目的地址直接拒绝。现有 agent 的 `enroll` 与 `link` 都直连
+panel agent-link 地址（默认 `:8443`），此前只能由操作员在目标主机旁手搭 SSH
+隧道临时把端口转出去，存在以下问题：
+
+- 每台主机/每次重装都要人工隧道，无法形成标准安装流程；
+- SSH 进程、登录凭据和端口转发需要额外保活与清理，重启后失效；
+- enroll 与长期 link 重连的出口不一致，难以排查；
+- 多子公司、多台主机时没有可审计的统一配置入口。
+
+本设计让 agent 自己在建连前完成企业代理握手，enroll 和 link 复用同一份代理
+配置，目标主机无需任何入站端口，也无需操作员搭 SSH 隧道。
+
+### 51.2 目标与非目标
+
+目标：
+
+- modern 与 legacy 通道、Linux 与 Windows、`enroll` 与 `link`（含自动重连）
+  一致支持；
+- 支持现场最常见的两类出站代理：SOCKS5（无认证/用户名密码）与 HTTP CONNECT
+  （Basic 认证，明文 HTTP 代理或 HTTPS 代理）；
+- 代理配置可只对当前命令生效，也可显式持久化供服务重启后使用；
+- 配置错误、认证失败、代理拒绝、TLS pin 失败等错误可诊断且不泄露凭据。
+
+非目标（v1）：
+
+- NTLM / Kerberos / Negotiate 认证代理、WPAD/PAC 自动发现；
+- 多级代理链、按目标分流（NO_PROXY 规则）、UDP/ICMP；
+- 用代理承载任务数据面。task 的 HTTP CONNECT / SOCKS5 出站继续走既有
+  `sandbox` / `egress` 策略，不读取本节的回连代理；
+- 绕过 TLS 透明解密（SSL Inspection）。代理只建立 TCP 隧道，不终止 TLS。
+
+### 51.3 与 SSH 隧道及部署方式的比较
+
+| 现场条件 | 推荐方式 | 说明 |
+| --- | --- | --- |
+| 有 SOCKS5 或 HTTP 代理出口 | 本节的 Agent 回连代理 | 无需跳板机和隧道进程；enroll 与 link 一致；服务场景显式持久化 |
+| 只放行 80/443，无代理 | Panel agent-link 以 L4 TLS 透传方式暴露在 443 | Nginx `stream`/HAProxy/负载均衡只转发 TCP，不终止 TLS；mTLS 与 CA pin 原样生效 |
+| 无代理且不能开 443，但有 DMZ 跳板机 | gost/chisel 等轻量 relay | 仅备选；多一跳和一份运维组件 |
+| 临时排障 | SSH 隧道 | 仅应急；不作为标准交付路径 |
+
+补充：
+
+- 回连的 TLS 信任锚是私有 Agent CA + `--ca-fingerprint`，不依赖公网域名或证书。
+  Panel 网页自身的 HTTPS/ACME 证书是另一套：如因 HTTP-01 需要隧道，改用
+  DNS-01 更简单。
+- 若 FortiGate 启用了 SSL Inspection（透明解密），mTLS 会在中间被终止，任何
+  代理/隧道都无效；必须把 agent-link 目的地址/证书加入 bypass 白名单，或改走
+  不经解密的路径。这是网络策略问题，不是 agent 能绕过的。
+- 代理只用于 Agent → Panel 的控制链路。若目标主机连 Panel 网页下载入口也不可达，
+  应使用分步方式由操作员复制可执行文件；agent 的 `--proxy` 不代理 curl /
+  Invoke-WebRequest 的二进制下载步骤。
+
+### 51.4 配置项、优先级与持久化
+
+| 项 | 取值 | 说明 |
+| --- | --- | --- |
+| `--proxy <url>` | `socks5://`、`socks5h://`、`http://`、`https://` 或 `direct` | 作用于当前命令的 enroll/link |
+| `SUNCROW_CONNECT_PROXY` | 同上 | 专用环境变量；不读取 `HTTPS_PROXY` / `ALL_PROXY` |
+| `agent.json.connect_proxy` | 规范化后的 URL，省略表示直连 | 持久化值，仅由 `--persist-proxy` 写入 |
+| `--persist-proxy` | 布尔开关 | 显式把生效值写入 `agent.json`，或配合 `--proxy direct` 清除 |
+
+优先级（从高到低）：`--proxy` → `SUNCROW_CONNECT_PROXY` →
+`agent.json.connect_proxy` → 直连。不自动读取通用 `HTTPS_PROXY` / `ALL_PROXY` /
+`NO_PROXY`，避免主机上为其他工具设置的环境变量在升级后意外改变现有 agent 的
+回连路径（回归风险）。
+
+`--proxy direct` 仅本次强制直连，即使存在环境变量或持久化值；
+`--proxy direct --persist-proxy` 同时删除持久化的 `connect_proxy`。只有
+`--persist-proxy` 出现在命令行时才写盘；否则任何命令都不修改 `agent.json`
+的代理字段。`--persist-proxy` 必须伴随生效的 `--proxy` 或
+`SUNCROW_CONNECT_PROXY` 值（含 `direct`）；两者都为空时直接报参数错误，不能
+理解为“清除”。
+
+持久化是显式可选项：
+
+- 前台 `enroll --run`（或 `link`）带 `--proxy URL` 但不带 `--persist-proxy`
+  时，代理只用于当前进程的 enroll 和同一进程启动的 link；退出/重启后恢复直连；
+- 加 `--persist-proxy` 后，把规范化 URL 写入 `<data-dir>/agent.json` 的
+  `connect_proxy`，之后不带参数的 `link`/服务启动会自动读取；
+- 服务安装（systemd unit / Windows 服务）不把代理 URL 写入 `ExecStart` 或服务
+  命令行：Linux unit 可能全局可读，Windows 服务参数也可见。`install-service`
+  需要服务使用代理时，要求代理已持久化或同时传 `--proxy ... --persist-proxy`
+  写入 `agent.json`；只传 `--proxy` 而未持久化时直接报错，避免运维误以为服务
+  重启后仍走代理；
+- 持久化的代理 URL 明文存放在 `agent.json`，依赖既有数据目录权限（Linux 目录
+  `0700`/文件 `0600`；Windows ACL 仅 SYSTEM/Administrators）。不能接受明文
+  落盘时使用环境变量或前台 `--proxy`，或改用无认证代理/IP 白名单；
+- panel 的数据库、节点 DTO、审计、Hello/Welcome/心跳均不保存或上报该 URL。
+
+### 51.5 支持的代理协议与 URL 语法
+
+| scheme | 代理握手 | 认证 | 默认端口 | DNS |
+| --- | --- | --- | --- | --- |
+| `socks5://`、`socks5h://` | SOCKS5 `CONNECT`（命令 `0x01`） | 无认证或 RFC 1929 用户名/密码 | 1080 | 域名在代理解析（等价 socks5h） |
+| `http://` | `CONNECT host:port HTTP/1.1` | 可选 Basic（`Proxy-Authorization`） | 80 | 域名在代理解析 |
+| `https://` | 先与代理做 TLS，再发 `CONNECT` | 可选 Basic | 443 | 域名在代理解析 |
+| `direct`（及 `none`/`off`） | 无 | — | — | 本地解析 |
+
+URL 语法：`scheme://[user[:password]@]host[:port]`；`host` 为域名或带方括号的
+IPv6。拒绝 path、query、fragment；userinfo 中特殊字符必须 URL 编码（如 `@`、
+`:`、`/`、`#`）。用户名/密码经 URL 解码后用于代理认证；长度须满足对应协议上限
+（RFC 1929 各 1–255 字节；Basic 拒绝控制字符）。不支持 SOCKS5 GSSAPI、`BIND`、
+`UDP ASSOCIATE`，不支持 SOCKS4、NTLM/Kerberos、PAC/WPAD；未识别的 scheme 或
+格式在配置解析阶段直接失败，绝不回退直连。
+`https://` 代理使用主机系统信任库校验证书，不支持单独 pin 代理证书；企业自签
+代理需先把其根证书安装到主机信任库。
+
+凭据处理：
+
+- 日志、错误信息、审计只输出脱敏形式（如 `socks5://user:***@host:1080` 或
+  `http://host:8080`），不输出密码原文，也不输出 `Proxy-Authorization`；
+- 命令行里的 `--proxy` 可能进入 shell history 或进程列表；能用环境变量或
+  持久化文件时优先用它们，操作员需按敏感信息处理含凭据的 URL；
+- 失败时按阶段报错并停止本次网络初始化：代理地址 DNS/TCP 连接失败、SOCKS5/
+  CONNECT 认证失败、SOCKS5 应答码拒绝、HTTP 407、代理返回非 200、代理协议
+  格式错误、到 panel 的 TLS 证书/CA pin 校验失败。不在代理失败后静默直连。
+
+### 51.6 拨号层次与实现契约
+
+```text
+Agent
+  → TCP 连接代理 host:port
+  → [https 代理时：与代理做 TLS]
+  → SOCKS5 CONNECT / HTTP CONNECT 到 panelHost:panelPort
+  → 与 panel 做 TLS 1.3 + mTLS + CA pin（原有逻辑不变）
+  → HTTP/1.1 101 Switching Protocols + suncrow-link/1 + yamux（原有逻辑不变）
+```
+
+- 在 `link` 包新增统一出站拨号器（`link/proxy.go`）：解析/规范化 URL、返回
+  `DialContext(ctx, network, addr)`；仅用 Go 标准库实现，保证 legacy 的
+  Go 1.20 模块无需新增 `golang.org/x/net` 依赖。`legacy/agent/link/` 保留
+  逐字节镜像副本（既有 compat 测试约束）。
+- `link.DialUpgradeWithDialer` / `link.HTTPClientWithDialer` 接收该拨号器；
+  原 `link.DialUpgrade` / `link.HTTPClient` 保留并委托为直连。
+  `DialUpgradeWithDialer` 在 TLS 握手前用拨号器建立到 `u.Host` 的 TCP 连接；
+  `HTTPClientWithDialer` 的 `http.Transport` 设置 `DialContext`（`Proxy` 保持
+  nil，不读取环境代理）以覆盖 enroll 请求。其余 TLS 配置、CA pin 与 HTTP
+  协议不变。
+- 拨号与代理握手受 `ctx` 和 `link.DefaultHandshakeTimeout`（10s）约束；握手
+  完成后清除 deadline，进入原有长连接逻辑。
+- SOCKS5：greeting 声明 `0x00`（无认证）及在提供 userinfo 时的 `0x02`
+  （用户名/密码）；校验服务端选中的方法必须是已声明项；CONNECT 目标地址按
+  目标类型发送 IPv4/IPv6/域名（长度 1–255），并读取完整应答地址后返回连接；
+  非 0 应答码映射为可读错误。
+- HTTP CONNECT：请求行 `CONNECT host:port HTTP/1.1`、`Host: host:port`；有
+  userinfo 时发送 Basic `Proxy-Authorization`；只接受 2xx（通常 200），407
+  明确提示代理认证失败；响应头后若有已缓冲字节须交还连接，不能丢数据。
+- 失败不重试不同路径；`Run` 的既有指数退避只对同一生效配置重连。持久化配置
+  本身非法属于配置错误，不应无限重连掩盖。
+
+### 51.7 安全与权限边界
+
+- 代理只是 TCP 载体，看不到明文；panel 仍按 41.2 校验客户端证书/URI SAN/
+  serial/状态，agent 仍校验私有 CA 指纹；同一代理上的其他租户无法冒充。
+- 新配置不改变 scope、授权、egress 策略或 `proxy` 流校验；回连代理不开放任何
+  入站端口，Windows 仍只需出站规则。
+- 代理 URL（含凭据）不进入 `agent.json` 之外的服务配置，不进入 panel DB、
+  审计、心跳、节点 DTO、列表或导出；`agent.json` 受数据目录 ACL 保护。前台
+  临时值只存在进程内存。
+- UI 安装时填写的代理只用于生成安装命令：API 响应直接返回带代理的完整命令，
+  服务端同时按 enrollment token 的 SHA-256 哈希把规范化后的代理 URL 暂存在
+  panel 进程内存，TTL 与 token 相同（15 分钟），不入库、不写日志/审计。token
+  成功 enroll 后删除条目；过期条目在后续读取/写入时清理。`/api/proxy/agent/install/{os}`
+  短命令在二次渲染安装脚本时读取该缓存。由于缓存是单进程内存态，panel 在
+  token 有效期内重启（或请求落到另一 panel 实例）会使尚未消费的短命令按直连
+  渲染，此时应重新生成 token；API 响应中已返回的一键/分步完整命令不受影响。
+
+### 51.8 CLI、安装流程与 UI 契约
+
+```bash
+# 前台临时使用 SOCKS5，不写盘
+sudo ./suncrow-runner enroll \
+  --panel https://suncrow.hq.example:8443 \
+  --ca-fingerprint sha256:... --token "<token>" \
+  --proxy 'socks5://ops:secret@10.0.0.10:1080'
+
+# HTTP CONNECT，并显式持久化供服务重启后自动重连
+sudo ./suncrow-runner enroll ... \
+  --proxy 'http://ops:secret@proxy.corp.example:8080' --persist-proxy --run=false
+sudo ./suncrow-runner install-service --data-dir /var/lib/suncrow/agent
+sudo systemctl restart suncrow-agent
+```
+
+- `enroll`、`link`/`run`、`install-service` 都接受 `--proxy` 与
+  `--persist-proxy`；`install-service` 的规则见 51.4。legacy agent 参数与语义
+  完全一致（`execution-mode=tunnel`、`build-channel=legacy`）。
+- 面板安装命令生成器（`server/proxy_enrollment_commands.go`）把代理作为可选
+  输入：
+  - 未填代理：所有命令与现状完全一致（直连），保持向后兼容；
+  - 填写代理：前台分步命令的 enroll/run 步骤追加 `--proxy '<url>'`（不持久化）；
+    服务安装类命令（一键脚本/分步安装 enroll 步骤）追加
+    `--proxy '<url>' --persist-proxy`，保证服务重启后仍可回连；
+  - 代理 URL 分别按 POSIX shell / PowerShell 规则转义，防止命令注入；不在
+    日志、审计或错误中回显凭据；
+  - 命令里的代理只对 agent 的 enroll/link 生效，脚本中的二进制下载命令不自动
+    带代理；下载也不可达时使用分步/手工复制二进制。
+- UI 安装 Dialog 增加可选“回连代理”输入（默认留空=直连），带格式提示与
+  支持协议说明；点击 Apply 后重新请求 token API 并刷新命令；空值时命令不追加
+  任何代理参数，与现状完全一致。输入框内容不回填、不持久化到浏览器本地存储，
+  关闭 Dialog 即清除。
+- API（已实现）：`POST /api/proxy/nodes/{id}/enrollment-token` 可选 JSON
+  `{"proxy_url":"..."}`；服务端先校验/规范化，再生成 token 和命令；非法值
+  400，不能签发半成品 token；空值或 `direct`/`none`/`off` 表示直连。响应保持
+  `Cache-Control: no-store`。
+
+### 51.9 验收与测试矩阵
+
+单测：
+
+- URL 解析/规范化/脱敏：各 scheme、默认端口、IPv6、userinfo 转义、非法
+  path/query/fragment、未知 scheme、控制字符；
+- 假 SOCKS5 服务：无认证、用户名密码成功/失败、服务端选择未提供方法、IPv4/
+  IPv6/域名目标、各 REP 错误、应答截断；
+- 假 HTTP/HTTPS CONNECT 服务：200、407、403/502、Basic 头正确、响应后附着
+  字节不丢、代理 TLS 校验；
+- 经代理的 `DialUpgrade` + mTLS/CA pin：正确 CA 成功，错误 pin 失败；错误 pin
+  不得被误报成代理错误；
+- 优先级：CLI > `SUNCROW_CONNECT_PROXY` > `agent.json.connect_proxy` > 直连；
+  `direct` 覆盖；`--persist-proxy` 写入/清除；不带 `--persist-proxy` 不改文件；
+  `install-service --proxy` 未持久化时报错；已持久化后服务 `link` 自动读取；
+- 安全：日志/错误不含密码和 `Proxy-Authorization`；未配置代理时行为与原实现
+  完全一致（回归测试）。
+
+当前自动化已覆盖：URL 解析/规范化/脱敏（含 IPv6、非法 path/query/fragment、
+未知 scheme、控制字符）、SOCKS5 无认证/用户名密码成功与失败/服务端选择未提供
+方法、SOCKS5 各 REP 错误/截断应答/IPv6 目标、HTTP CONNECT 无认证/Basic 成功与
+407/403/502/响应后附着字节、HTTPS 代理 TLS 校验（测试注入 CA，生产使用系统
+信任库）、经代理的 `DialUpgrade` + mTLS/CA pin 与错误 pin、经代理的完整
+`Enroll`（含 HTTP CONNECT 与持久化开关）、错误信息不泄露凭据、CLI/持久化
+优先级与 `agent.json` 写入/清除、安装命令生成与 shell/PowerShell 转义、panel
+内存缓存 TTL/并发、`POST /api/proxy/nodes/{id}/enrollment-token` 的非法代理
+返回 400 且不创建 token / direct 与空值不加 `--proxy` / 有效代理写入命令与
+内存缓存且数据库只存 token 哈希、`install-service` 拒绝未持久化的 `--proxy`、
+拒绝无代理的 `--persist-proxy`、非法代理不写 `agent.json` 或 systemd unit。
+
+真实面板端到端（2026-12-18，Kali 隔离临时面板与临时数据库）：modern Linux
+agent 经带认证 SOCKS5 完成 enroll → 批准 → online → 重启后经持久化代理重连；
+legacy Linux agent 经 HTTP CONNECT Basic 完成同流程；未加 `--persist-proxy` 时
+enroll 后重启 `link` 回到直连；错误凭据、关闭的代理端口、非法 scheme 均明确
+失败且不直连；代理端口不可达时 `link` 持续重试且不绕过代理上线。仍待现场
+验收：真实 Windows Server 服务经企业代理上线，以及真实企业代理/防火墙（如
+FortiGate 强制代理、自签 HTTPS 代理 CA 装入系统信任库）场景。
+
+集成/验收（Kali 真 panel，后续补真实 Windows）：
+
+- 分别经 SOCKS5（含认证）与 HTTP CONNECT（Basic）完成 modern Linux agent 的
+  enroll → 批准 → online → 断线自动重连；legacy 构建同流程通过；已完成
+  （2026-12-18）；
+- 错误凭据、错误代理端口、错误 scheme 分别得到明确错误且不直连；断开代理
+  后 agent 不绕过代理直连；已完成（2026-12-18，以关闭端口模拟代理不可达）；
+- `--persist-proxy` 后重启服务（systemd/Windows Service）仍经代理上线；不带
+  持久化时重启后回到直连；Linux 进程级重启已完成，真实 systemd/Windows
+  Service 待现场验收；
+- 现有不经代理的 enroll/link/egress 测试全部保持通过；已通过。
+
+### 51.10 代码落点与实施状态
+
+1. `link/proxy.go` + 单测；复制到 `legacy/agent/link/proxy.go`；`link/tls.go`
+   接入 `DialUpgradeWithDialer` / `HTTPClientWithDialer`（原函数保持兼容）；
+2. `agent/linkclient`（Identity `connect_proxy`、Enroll/Run 配置解析与持久化）
+   与 `cmd/suncrow-runner` CLI/服务安装；`legacy/agent` 同步；已完成；
+3. `server/proxy_enrollment_commands.go` / `proxy_api.go` 可选代理参数与转义；
+   已采用 panel 进程内存缓存（按 token 哈希、15 分钟 TTL、enroll 成功后删除、
+   不入库），用于 `/api/proxy/agent/install/{os}` 短命令二次渲染；已完成；
+4. UI 安装 Dialog 可选“回连代理”输入与重新生成命令；已完成；
+5. 文档同步：42.4 参数表、44.5 安装步骤、状态文档与本节；已完成。协议边界、
+   API、服务安装参数校验、Kali 真实面板端到端均已通过；真实 Windows 服务与
+   真实企业代理/防火墙现场验收待补。
 
 
 

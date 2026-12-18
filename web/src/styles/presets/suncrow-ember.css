@@ -15,7 +15,7 @@ value: suncrow-ember
   --secondary: #f0dfd4;
   --secondary-foreground: #4a2a1f;
   --muted: #f4e8e0;
-  --muted-foreground: #74584b;
+  --muted-foreground: #6c5043;
   --accent: #f8dccd;
   --accent-foreground: #8c2f16;
   --destructive: #b42318;
@@ -38,11 +38,11 @@ value: suncrow-ember
 }
 
 .dark:root[data-theme-preset="suncrow-ember"] {
-  --background: #120c0a;
+  --background: #100b09;
   --foreground: #f5e8df;
-  --card: #19110e;
+  --card: #1c130f;
   --card-foreground: var(--foreground);
-  --popover: #211711;
+  --popover: #261a13;
   --popover-foreground: var(--foreground);
   --primary: #f0976b;
   --primary-foreground: #381306;
@@ -61,7 +61,7 @@ value: suncrow-ember
   --chart-3: #9cc08a;
   --chart-4: #c69bd1;
   --chart-5: #e57d6a;
-  --sidebar: #150e0b;
+  --sidebar: #130d0a;
   --sidebar-foreground: #f2e3d9;
   --sidebar-primary: #f0976b;
   --sidebar-primary-foreground: #381306;

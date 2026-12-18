@@ -54,6 +54,7 @@ type Identity struct {
 	BuildChannel   string            `json:"build_channel"`
 	CAPin          string            `json:"ca_fingerprint"`
 	ServerName     string            `json:"server_name,omitempty"`
+	ConnectProxy   string            `json:"connect_proxy,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
 	Capacity       int               `json:"capacity"`
 	EnrolledAt     time.Time         `json:"enrolled_at"`
@@ -73,6 +74,11 @@ type EnrollOptions struct {
 	Labels        map[string]string
 	Capacity      int
 	Backend       string
+	// Proxy configures an outbound SOCKS5/HTTP CONNECT proxy for this
+	// enrollment. PersistProxy writes the normalized value to
+	// agent.json.connect_proxy; without it the proxy is process-local.
+	Proxy        string
+	PersistProxy bool
 }
 
 // RunOptions is the long-lived link configuration loaded from the data dir.
@@ -83,6 +89,9 @@ type RunOptions struct {
 	StartedAt       time.Time
 	EgressListen    string
 	EgressAdvertise string
+	// Proxy overrides agent.json.connect_proxy for this process. Empty uses
+	// the persisted value; "direct" forces a direct connection.
+	Proxy string
 	// Pivot configures this agent as a multi-hop egress entry and/or an
 	// intermediate/final pivot listener. Nil leaves pivot disabled.
 	Pivot *PivotOptions
@@ -97,6 +106,22 @@ type RunOptions struct {
 func Enroll(ctx context.Context, opts EnrollOptions) (*Identity, error) {
 	if strings.TrimSpace(opts.DataDir) == "" {
 		return nil, errors.New("data dir is required")
+	}
+	proxyRaw := strings.TrimSpace(opts.Proxy)
+	_, proxyDial, err := connectProxyDialer(proxyRaw)
+	if err != nil {
+		return nil, fmt.Errorf("--proxy: %w", err)
+	}
+	connectProxy := ""
+	if opts.PersistProxy {
+		if proxyRaw == "" {
+			return nil, errors.New("--persist-proxy requires --proxy or SUNCROW_CONNECT_PROXY")
+		}
+		normalized, err := link.NormalizeProxy(proxyRaw)
+		if err != nil {
+			return nil, fmt.Errorf("--proxy: %w", err)
+		}
+		connectProxy = normalized
 	}
 	panelURL := strings.TrimRight(strings.TrimSpace(opts.PanelURL), "/")
 	if !strings.HasPrefix(panelURL, "https://") {
@@ -174,10 +199,10 @@ func Enroll(ctx context.Context, opts EnrollOptions) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := link.HTTPClient(20*time.Second, link.TLSClientConfig{
+	client, err := link.HTTPClientWithDialer(20*time.Second, link.TLSClientConfig{
 		CAPin:      pin,
 		ServerName: serverName,
-	})
+	}, proxyDial)
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +273,7 @@ func Enroll(ctx context.Context, opts EnrollOptions) (*Identity, error) {
 		BuildChannel:  enrolled.BuildChannel,
 		CAPin:         pin,
 		ServerName:    serverName,
+		ConnectProxy:  connectProxy,
 		Labels:        enrolled.Labels,
 		Capacity:      enrolled.Capacity,
 		EnrolledAt:    time.Now().UTC(),
@@ -274,21 +300,26 @@ func Run(ctx context.Context, opts RunOptions) error {
 	if opts.StartedAt.IsZero() {
 		opts.StartedAt = time.Now()
 	}
+	identity, _, _, err := loadIdentity(opts.DataDir)
+	if err != nil {
+		return err
+	}
+	proxyDialer, _, err := connectProxyDialer(effectiveConnectProxy(opts.Proxy, identity.ConnectProxy))
+	if err != nil {
+		return fmt.Errorf("connect proxy: %w", err)
+	}
+	if proxyDialer != nil {
+		log.Printf("[agent] outbound proxy %s", proxyDialer.Redacted())
+	}
 	// Build the worker runner once for the life of the process. Rebuilding it
 	// per reconnect would throw away the Docker backend's adopted containers
 	// and the runner's exec idempotency cache, so a retried tool call after a
 	// link flap could execute twice or stop finding its task container.
 	var workerHandler http.Handler
-	if opts.WorkerRunner != nil {
-		identity, _, _, err := loadIdentity(opts.DataDir)
+	if opts.WorkerRunner != nil && identity.ExecutionMode == "worker" {
+		workerHandler, err = opts.WorkerRunner(ctx)
 		if err != nil {
-			return err
-		}
-		if identity.ExecutionMode == "worker" {
-			workerHandler, err = opts.WorkerRunner(ctx)
-			if err != nil {
-				return fmt.Errorf("worker runner init: %w", err)
-			}
+			return fmt.Errorf("worker runner init: %w", err)
 		}
 	}
 	backoff := time.Second
@@ -368,7 +399,11 @@ func runOnce(ctx context.Context, opts RunOptions, workerHandler http.Handler) e
 	if serverName == "" {
 		serverName = identity.ServerName
 	}
-	conn, err := dialAgentPanel(ctx, opts.DataDir, identity, caPEM, cert, serverName)
+	_, dial, err := connectProxyDialer(effectiveConnectProxy(opts.Proxy, identity.ConnectProxy))
+	if err != nil {
+		return fmt.Errorf("connect proxy: %w", err)
+	}
+	conn, err := dialAgentPanel(ctx, opts.DataDir, identity, caPEM, cert, serverName, dial)
 	if err != nil {
 		return err
 	}
@@ -530,7 +565,7 @@ func agentCapabilitiesFor(mode string, pivot bool) []string {
 // last known-good endpoint when the candidate is unreachable. This keeps a
 // global endpoint change from stranding agents behind a split DNS, VPN or
 // firewall boundary. Only a successful mTLS upgrade promotes the candidate.
-func dialAgentPanel(ctx context.Context, dataDir string, identity *Identity, caPEM []byte, cert tls.Certificate, serverName string) (net.Conn, error) {
+func dialAgentPanel(ctx context.Context, dataDir string, identity *Identity, caPEM []byte, cert tls.Certificate, serverName string, dial link.DialContextFunc) (net.Conn, error) {
 	cfg := link.TLSClientConfig{
 		CAPEM:       caPEM,
 		CAPin:       identity.CAPin,
@@ -543,7 +578,7 @@ func dialAgentPanel(ctx context.Context, dataDir string, identity *Identity, caP
 		if cfg.ServerName == "" || cfg.ServerName == endpointHost(identity.PanelURL) {
 			candidateCfg.ServerName = endpointHost(candidate)
 		}
-		conn, err := link.DialUpgrade(ctx, candidate, candidateCfg)
+		conn, err := link.DialUpgradeWithDialer(ctx, candidate, candidateCfg, dial)
 		if err == nil {
 			old := identity.PanelURL
 			identity.PanelURL = candidate
@@ -557,7 +592,7 @@ func dialAgentPanel(ctx context.Context, dataDir string, identity *Identity, caP
 		}
 		log.Printf("[agent] candidate panel %s is unreachable: %v; falling back to %s", candidate, err, identity.PanelURL)
 	}
-	conn, err := link.DialUpgrade(ctx, identity.PanelURL, cfg)
+	conn, err := link.DialUpgradeWithDialer(ctx, identity.PanelURL, cfg, dial)
 	if err != nil {
 		return nil, err
 	}

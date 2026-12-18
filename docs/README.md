@@ -107,6 +107,7 @@ in Chinese.
 | Document | What it covers | Status |
 | --- | --- | --- |
 | [`branding.md`](branding.md) · [`branding.zh-CN.md`](branding.zh-CN.md) | Suncrow mark, favicon requirements and theme-preset architecture. | Guide |
+| [`theme-audit.zh-CN.md`](theme-audit.zh-CN.md) | Audit of the 11 presets, runtime theme gaps, accessibility risks and the phased optimization plan. | Design / Roadmap |
 | [`user-management.zh-CN.md`](user-management.zh-CN.md) | Users, roles, sessions, audit, OIDC identity binding and security rules. | Design / Reference |
 | [`browser-navigation.md`](browser-navigation.md) | Browser-navigation rules for local development and embedded/static builds. | Reference |
 | [`install-video-script.md`](install-video-script.md) | Walkthrough script for install/demo recordings. | Reference |

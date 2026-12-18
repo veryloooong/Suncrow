@@ -354,6 +354,7 @@ function readCoverageGraphPalette(resolvedMode: "light" | "dark"): CoverageGraph
   const foreground = readColor("--foreground", fallback.foreground);
   const muted = readColor("--muted-foreground", fallback.muted);
   const card = readColor("--card", fallback.card);
+  const primary = readColor("--primary", isDark ? [52, 211, 153] : [15, 118, 110]);
 
   return {
     dark: isDark,
@@ -366,7 +367,7 @@ function readCoverageGraphPalette(resolvedMode: "light" | "dark"): CoverageGraph
     outOfScopeStroke: graphRgb(mixGraphRgb(background, muted, isDark ? 0.36 : 0.54)),
     untestedFill: graphRgb(mixGraphRgb(background, foreground, isDark ? 0.36 : 0.46)),
     untestedStroke: graphRgb(mixGraphRgb(background, foreground, isDark ? 0.62 : 0.6)),
-    testedStroke: isDark ? "#34d399" : "#0f766e",
+    testedStroke: graphRgb(primary),
   };
 }
 

@@ -155,6 +155,10 @@ import type {
   ProxyNodeSummary,
   ProxyProbeResult,
   RiskCalendarResponse,
+  SandboxPruneResult,
+  SandboxStatusResponse,
+  SandboxTaskRecreateResponse,
+  SandboxTaskStatusResponse,
   ScanArtifact,
   ScanCandidate,
   ScanContent,
@@ -1374,7 +1378,8 @@ export const api = {
   proxyPatchNode: (id: string, input: { name?: string; labels?: Record<string, string>; capacity?: number }) =>
     patch<ProxyNode>(`/proxy/nodes/${id}`, input),
   proxyApproveNode: (id: string) => post<ProxyNode>(`/proxy/nodes/${id}/approve`),
-  proxyEnrollmentToken: (id: string) => post<ProxyEnrollmentCommand>(`/proxy/nodes/${id}/enrollment-token`, {}),
+  proxyEnrollmentToken: (id: string, input?: { proxy_url?: string }) =>
+    post<ProxyEnrollmentCommand>(`/proxy/nodes/${id}/enrollment-token`, input ?? {}),
   proxyRejectNode: (id: string, reason: string) => post<ProxyNode>(`/proxy/nodes/${id}/reject`, { reason }),
   proxyDrainNode: (id: string, reason: string) => post<ProxyNode>(`/proxy/nodes/${id}/drain`, { reason }),
   proxyRevokeNode: (id: string, reason: string) => post<ProxyNode>(`/proxy/nodes/${id}/revoke`, { reason }),
@@ -3129,4 +3134,17 @@ export const api = {
     if (!r.ok) throw new Error(await errorMessage(r, t("Failed to download payload")));
     return r.blob();
   },
+
+  // ---- sandbox management ----
+  sandboxStatus: (withStats = false) => get<SandboxStatusResponse>(`/sandbox/status${withStats ? "?stats=1" : ""}`),
+  sandboxTask: (taskId: string, withStats = true) =>
+    get<SandboxTaskStatusResponse>(`/sandbox/tasks/${encodeURIComponent(taskId)}${withStats ? "" : "?stats=0"}`),
+  recreateSandbox: (taskId: string, input: { pause_task?: boolean; clear_workspace?: boolean } = {}) =>
+    post<SandboxTaskRecreateResponse>(`/sandbox/tasks/${encodeURIComponent(taskId)}/recreate`, input),
+  deleteSandbox: (taskId: string, pauseTask = false) =>
+    del<{ ok: boolean; task_id: string }>(
+      `/sandbox/tasks/${encodeURIComponent(taskId)}`,
+      pauseTask ? { pause_task: true } : undefined,
+    ),
+  pruneSandboxes: () => post<SandboxPruneResult>("/sandbox/prune", {}),
 };

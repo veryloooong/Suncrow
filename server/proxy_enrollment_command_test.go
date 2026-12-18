@@ -447,3 +447,91 @@ func TestDirectEnrollmentDownloadsQuoteInputs(t *testing.T) {
 		`-OutFile '.\suncrow-runner.exe'`,
 	)
 }
+
+func TestEnrollmentCommandsWithoutProxyStayDirect(t *testing.T) {
+	commands := buildProxyEnrollmentCommands(enrollmentCommandTestInput())
+	for label, text := range map[string]string{
+		"linux direct":      commands.DirectRunLinux,
+		"windows direct":    commands.DirectRunWindows,
+		"linux setup":       commands.SetupLinux,
+		"linux one-click":   commands.OneClickLinux,
+		"windows setup":     commands.SetupWindows,
+		"windows one-click": commands.OneClickWindows,
+	} {
+		requireNotContains(t, label, text, "--proxy", "--persist-proxy")
+	}
+}
+
+func TestEnrollmentCommandsAddProxyAndPersist(t *testing.T) {
+	in := enrollmentCommandTestInput()
+	in.ProxyURL = "socks5://ops:secret@10.0.0.10:1080"
+	commands := buildProxyEnrollmentCommands(in)
+
+	requireContains(t, "linux direct", commands.DirectRunLinux,
+		`--proxy 'socks5://ops:secret@10.0.0.10:1080'`,
+	)
+	requireNotContains(t, "linux direct", commands.DirectRunLinux, "--persist-proxy")
+	requireContains(t, "windows direct", commands.DirectRunWindows,
+		`--proxy "socks5://ops:secret@10.0.0.10:1080"`,
+	)
+	requireNotContains(t, "windows direct", commands.DirectRunWindows, "--persist-proxy")
+
+	for label, text := range map[string]string{
+		"linux setup":       commands.SetupLinux,
+		"linux one-click":   commands.OneClickLinux,
+		"windows setup":     commands.SetupWindows,
+		"windows one-click": commands.OneClickWindows,
+	} {
+		requireContains(t, label, text, "--proxy", "--persist-proxy")
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "install-service") {
+				requireNotContains(t, label+" install-service line", line, "--proxy", "--persist-proxy")
+			}
+		}
+	}
+	requireContains(t, "linux setup", commands.SetupLinux,
+		`--proxy 'socks5://ops:secret@10.0.0.10:1080' --persist-proxy`,
+	)
+	requireContains(t, "windows setup", commands.SetupWindows,
+		`--proxy "socks5://ops:secret@10.0.0.10:1080" --persist-proxy`,
+	)
+}
+
+func TestLegacyEnrollmentCommandsAddProxy(t *testing.T) {
+	in := enrollmentCommandTestInput()
+	in.Channel = "legacy"
+	in.LinuxChecksums = map[string]string{"amd64": strings.Repeat("d", 64)}
+	in.ProxyURL = "http://ops:secret@proxy.example:8080"
+	commands := buildProxyEnrollmentCommands(in)
+
+	requireContains(t, "legacy linux direct", commands.DirectRunLinux,
+		`--proxy 'http://ops:secret@proxy.example:8080'`,
+	)
+	requireNotContains(t, "legacy linux direct", commands.DirectRunLinux, "--persist-proxy")
+	requireContains(t, "legacy windows direct", commands.DirectRunWindows,
+		`--proxy "http://ops:secret@proxy.example:8080"`,
+	)
+	requireNotContains(t, "legacy windows direct", commands.DirectRunWindows, "--persist-proxy")
+	requireContains(t, "legacy linux setup", commands.SetupLinux,
+		`--proxy 'http://ops:secret@proxy.example:8080' --persist-proxy`,
+	)
+	requireContains(t, "legacy linux one-click", commands.OneClickLinux,
+		`--proxy 'http://ops:secret@proxy.example:8080' --persist-proxy`,
+	)
+	requireContains(t, "legacy windows setup", commands.SetupWindows,
+		`--proxy "http://ops:secret@proxy.example:8080" --persist-proxy`,
+	)
+}
+
+func TestProxyEnrollmentCommandQuoting(t *testing.T) {
+	in := enrollmentCommandTestInput()
+	in.ProxyURL = `socks5://ops:p'a"s$s@proxy.example:1080`
+	commands := buildProxyEnrollmentCommands(in)
+
+	requireContains(t, "linux proxy quoting", commands.DirectRunLinux,
+		`--proxy 'socks5://ops:p'\''a"s$s@proxy.example:1080'`,
+	)
+	requireContains(t, "windows proxy quoting", commands.DirectRunWindows,
+		"--proxy \"socks5://ops:p'a`\"s`$s@proxy.example:1080\"",
+	)
+}

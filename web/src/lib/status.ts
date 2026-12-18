@@ -7,25 +7,25 @@ export type Tone = "neutral" | "blue" | "green" | "amber" | "red" | "rose" | "vi
 
 export const toneClasses: Record<Tone, string> = {
   neutral: "bg-muted text-muted-foreground border-transparent",
-  blue: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20",
-  green: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-  amber: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20",
-  red: "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20",
+  blue: "bg-info/15 text-info border-info/25",
+  green: "bg-success/15 text-success border-success/25",
+  amber: "bg-warning/15 text-warning border-warning/25",
+  red: "bg-destructive/15 text-destructive border-destructive/25",
   // rose is used for "Critical" — a solid high-emphasis fill clearly above the soft red outline of "High".
-  rose: "bg-rose-600 text-white border-rose-600 dark:bg-rose-600 dark:text-white",
-  violet: "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/20",
-  slate: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/20",
+  rose: "bg-destructive text-destructive-foreground border-destructive",
+  violet: "bg-primary/15 text-primary border-primary/25",
+  slate: "bg-muted text-muted-foreground border-border",
 };
 
 export const toneDot: Record<Tone, string> = {
   neutral: "bg-muted-foreground",
-  blue: "bg-blue-500",
-  green: "bg-emerald-500",
-  amber: "bg-amber-500",
-  red: "bg-red-500",
-  rose: "bg-white",
-  violet: "bg-violet-500",
-  slate: "bg-slate-500",
+  blue: "bg-info",
+  green: "bg-success",
+  amber: "bg-warning",
+  red: "bg-destructive",
+  rose: "bg-destructive",
+  violet: "bg-primary",
+  slate: "bg-muted-foreground",
 };
 
 interface StatusMeta {
@@ -139,9 +139,9 @@ export function statusMeta(domain: StatusDomain, key: string): StatusMeta {
 
 // HTTP response status code → text colour (5xx red, 4xx amber, 3xx blue, 2xx green).
 export function httpStatusTone(code: number): string {
-  if (code >= 500) return "text-red-500";
-  if (code >= 400) return "text-amber-500";
-  if (code >= 300) return "text-blue-500";
-  if (code >= 200) return "text-emerald-500";
+  if (code >= 500) return "text-destructive";
+  if (code >= 400) return "text-warning";
+  if (code >= 300) return "text-info";
+  if (code >= 200) return "text-success";
   return "text-muted-foreground";
 }

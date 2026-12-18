@@ -105,6 +105,7 @@ English: [Documentation index](README.md)
 | 文档 | 内容 | 状态 |
 | --- | --- | --- |
 | [`branding.md`](branding.md) · [`branding.zh-CN.md`](branding.zh-CN.md) | Suncrow 标识、favicon 规范与主题预设架构。 | 指南 |
+| [`theme-audit.zh-CN.md`](theme-audit.zh-CN.md) | 11 套主题审查：现状差异、运行时接入缺口、可访问性风险与分阶段优化方案。 | 设计 / 路线图 |
 | [`user-management.zh-CN.md`](user-management.zh-CN.md) | 用户、角色、会话、审计、OIDC 身份绑定与安全规则。 | 设计 / 参考 |
 | [`browser-navigation.md`](browser-navigation.md) | 本地开发与嵌入/静态构建的浏览器导航规则。 | 参考 |
 | [`install-video-script.md`](install-video-script.md) | 安装/演示录屏脚本。 | 参考 |

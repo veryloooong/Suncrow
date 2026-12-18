@@ -55,19 +55,20 @@ Next.js 会给输出的图标 URL 附加内容哈希，因此新构建通常会�
 全部 11 套主题的亮色 / 深色对比截图存放在 `screenshots/v2/themes/`；README 的“界面主题”一节
 以可折叠画廊的形式嵌入了这些图片，新增预设时请同步补一张对比图。
 
-所有预设的显示名统一为 `Suncrow <语义名>`，内部 `value` 使用同名 slug（例如
-`suncrow-aurora`、`suncrow-citrus`、`suncrow-iris`、`suncrow-signal`）。改名前的主题 Cookie
+10 个 `suncrow-*` 预设的显示名统一为 `Suncrow <语义名>`，内部 `value` 使用同名 slug
+（例如 `suncrow-aurora`、`suncrow-citrus`、`suncrow-iris`、`suncrow-signal`）；默认中性
+主题为了兼容旧 Cookie 保留内部值 `default`，显示名为 Suncrow Mono。改名前的主题 Cookie
 （`neon`、`tangerine`、`soft-pop`、`brutalist`）会由启动脚本映射到新值并自动改写。
 
-Suncrow 系列共用 `web/src/styles/suncrow-family.css`。每个预设只负责颜色令牌，共享层统一
-处理侧边栏质感、选中导航、卡片表面、主按钮、标签页和额度条。这样 Cyan、Gold、Dawn、Jade、
-Dusk、Ember 会保持同一套完成度，以后新增配色也只需补令牌。Signal、Aurora、Iris、Citrus
-保留各自的硬边、霓虹、圆润和轻快特征，但同样复用语义令牌，不单独分叉组件。
+11 套主题现在全部使用 `web/src/styles/suncrow-family.css` 的共享完成度，预设文件只负责
+颜色和表面令牌。共享层统一覆盖侧栏选中、卡片、按钮、标签页、额度条和选区；
+`SUNCROW_FAMILY_PRESETS` 直接跟随生成的主题值列表，新增预设无需再单独维护家族名单。
+完整审查与落地记录见 [`theme-audit.zh-CN.md`](theme-audit.zh-CN.md)。
 
-登录页额外使用 `web/src/styles/login.css` 里的 `--login-card-radius` 和
-`--login-card-shadow`。卡片的圆角、阴影和内部控件圆角都由主题令牌推导，因此零圆角的
-Suncrow Signal、圆润的 Suncrow Iris 和铜色的 Suncrow Gold 会得到各自合适的登录页表面，
-而不是共用一套写死的样式。
+登录页使用 `web/src/styles/login.css` 里的 `--login-card-radius` 和
+`--login-card-shadow`。主登录页与 SSO 页统一复用这组变量，所有主题共用 `0.625rem`
+圆角，阴影由当前主题的 `--primary` 推导；品牌区深色底也按当前主题主色着色，不再固定为
+暖黑色。
 
 ## 新增预设
 
@@ -82,14 +83,19 @@ Suncrow Signal、圆润的 Suncrow Iris 和铜色的 Suncrow Gold 会得到各�
    ```
 
 3. 在 `:root[data-theme-preset="display-name"]` 下定义亮色配色，在
-   `.dark:root[data-theme-preset="display-name"]` 下定义深色配色。需要共享视觉层的新预设请
-   加入 `theme.ts` 的 `SUNCROW_FAMILY_PRESETS`。
+   `.dark:root[data-theme-preset="display-name"]` 下定义深色配色，并为
+   `--background`、`--card`、`--foreground`、`--primary`、`--sidebar`、
+   `--sidebar-accent`、`--border` 提供具体值（可引用同块内其他令牌）。所有已注册预设
+   自动使用共享完成度；同时要在生成器的 `GROUP_BY_VALUE` 中为它指定
+   `neutral` / `cool` / `warm` 分组。
 4. 沿用默认主题的语义令牌名称（`--background`、`--foreground`、`--card`、`--primary`、
    `--sidebar-*`、`--chart-*`、各类阴影等），不要在组件中写死颜色。
-5. 在 `web/` 目录执行 `npm run generate:presets`，更新生成的预设列表。
-6. 在亮色和深色模式下分别检查新预设，然后执行：
+5. 在 `web/src/app/globals.css` 中导入新的预设 CSS 文件。
+6. 在 `web/` 目录执行 `npm run generate:presets`，更新生成的预设列表。
+7. 在亮色和深色模式下分别检查新预设，然后执行：
 
    ```bash
+   npm run test:themes
    npx tsc --noEmit -p tsconfig.json
    npm run build
    ```

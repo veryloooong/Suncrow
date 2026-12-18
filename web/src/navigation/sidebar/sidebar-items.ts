@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CalendarSearch,
   ClipboardList,
+  Container,
   Crosshair,
   FileDiff,
   FolderOpen,
@@ -202,6 +203,13 @@ export const sidebarItems: NavGroup[] = [
       { id: "mcp", title: t("MCP"), url: "/system/mcp", icon: Plug, permission: "system_admin" },
       { id: "skills", title: t("Skill"), url: "/system/skills", icon: Sparkles, permission: "system_admin" },
       { id: "tools", title: t("Tools"), url: "/system/tools", icon: Wrench, permission: "system_admin" },
+      {
+        id: "sandbox",
+        title: t("Sandbox"),
+        url: "/system/sandbox",
+        icon: Container,
+        permission: "system_admin",
+      },
       {
         id: "intercept",
         title: t("Interception"),

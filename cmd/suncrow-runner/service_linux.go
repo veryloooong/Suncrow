@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/LCUstiEcho/suncrow/agent/linkclient"
 )
 
 func runningAsWindowsService() bool { return false }
@@ -32,9 +34,17 @@ func installAgentService(args []string) error {
 	user := fs.String("user", "root", "system user to run the agent as (empty keeps systemd's default)")
 	egressListen := fs.String("egress-listen", os.Getenv("SUNCROW_EGRESS_BRIDGE_ADDR"), "worker task egress listener")
 	egressAdvertise := fs.String("egress-advertise", os.Getenv("SUNCROW_EGRESS_BRIDGE_ADVERTISE"), "hostname/IP task containers use to reach the egress bridge")
+	proxy := fs.String("proxy", envOr("SUNCROW_CONNECT_PROXY", ""), "outbound proxy to persist in agent.json for the service")
+	persistProxy := fs.Bool("persist-proxy", false, "persist --proxy in agent.json before installing the service")
 	pf := registerPivotFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if strings.TrimSpace(*proxy) != "" && !*persistProxy {
+		return errors.New("install-service does not store proxy credentials in the systemd unit; rerun with --persist-proxy to save it in agent.json")
+	}
+	if *persistProxy && strings.TrimSpace(*proxy) == "" {
+		return errors.New("--persist-proxy requires --proxy or SUNCROW_CONNECT_PROXY")
 	}
 	pivotArgs, err := pf.serviceArgs()
 	if err != nil {
@@ -64,6 +74,11 @@ func installAgentService(args []string) error {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
+	}
+	if *persistProxy {
+		if err := linkclient.SaveConnectProxy(dir, *proxy); err != nil {
+			return err
+		}
 	}
 	command := []string{quoteSystemd(bin), "link", "--data-dir", quoteSystemd(dir)}
 	if listen := strings.TrimSpace(*egressListen); listen != "" {

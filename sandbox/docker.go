@@ -48,6 +48,10 @@ type DockerConfig struct {
 	// upstream, per-request DNS overhead can exceed the egress proxy's
 	// resolve budget; explicit servers keep it low.
 	TaskDNS []string
+	// RunnerID isolates this runner's containers and networks from other
+	// runners sharing the same Docker daemon. Empty derives a stable value
+	// from the host name and workspace/audit roots (see deriveRunnerID).
+	RunnerID string
 }
 
 type taskContainers struct {
@@ -92,6 +96,9 @@ type DockerBackend struct {
 	poolStatusAt        time.Time
 	poolStatusOK        bool
 	poolStatusGen       uint64
+
+	statsMu    sync.Mutex
+	statsCache map[string]cachedContainerStats
 }
 
 type dockerNetworkIPAMConfig struct {
@@ -139,6 +146,10 @@ func newDockerBackendBase(cfg DockerConfig) *DockerBackend {
 	if cfg.EgressNet == "" {
 		cfg.EgressNet = DefaultEgressNet
 	}
+	if strings.TrimSpace(cfg.RunnerID) == "" {
+		cfg.RunnerID = deriveRunnerID(cfg)
+	}
+	cfg.RunnerID = strings.TrimSpace(cfg.RunnerID)
 	sock := cfg.SocketPath
 	tr := &http.Transport{
 		Proxy: nil,
@@ -317,7 +328,7 @@ func (b *DockerBackend) Purge(ctx context.Context) (PurgeResult, error) {
 		return out, err
 	}
 	for _, c := range containers {
-		if c.Labels[LabelManagedBy] != ManagedByRunner || c.ID == "" {
+		if !b.ownsManaged(c.Labels) || c.ID == "" {
 			continue
 		}
 		del, err := b.dockerDo(ctx, http.MethodDelete, "/containers/"+url.PathEscape(c.ID)+"?force=true&v=true", nil)
@@ -353,7 +364,7 @@ func (b *DockerBackend) Purge(ctx context.Context) (PurgeResult, error) {
 		return out, errors.Join(errs...)
 	}
 	for _, n := range networks {
-		if n.Labels[LabelManagedBy] != ManagedByRunner || n.ID == "" {
+		if !b.ownsManaged(n.Labels) || n.ID == "" {
 			continue
 		}
 		del, err := b.dockerDo(ctx, http.MethodDelete, "/networks/"+url.PathEscape(n.ID), nil)
@@ -400,7 +411,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	var proxies []string
 	b.mu.Lock()
 	for _, c := range list {
-		if c.Labels[LabelManagedBy] != ManagedByRunner {
+		if !b.ownsManaged(c.Labels) {
 			continue
 		}
 		tid := c.Labels[LabelTask]
@@ -449,7 +460,7 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		return err
 	}
 	if found {
-		return validateExistingNetwork(existing, name, internal, taskID)
+		return b.validateExistingNetwork(existing, name, internal, taskID)
 	}
 	if taskID != "" && b.pool != nil {
 		return b.createTaskNetworkFromPool(ctx, name, internal, taskID)
@@ -470,7 +481,7 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 			return inspectErr
 		}
 		if found {
-			return validateExistingNetwork(existing, name, internal, taskID)
+			return b.validateExistingNetwork(existing, name, internal, taskID)
 		}
 	}
 	return fmt.Errorf("create network %s: HTTP %d: %s", name, status, detail)
@@ -496,13 +507,16 @@ func (b *DockerBackend) inspectNetwork(ctx context.Context, name string) (*docke
 	return &existing, true, nil
 }
 
-func validateExistingNetwork(existing *dockerNetworkSummary, name string, internal bool, taskID string) error {
+func (b *DockerBackend) validateExistingNetwork(existing *dockerNetworkSummary, name string, internal bool, taskID string) error {
 	if internal && !existing.Internal {
 		return fmt.Errorf("existing network %s is not internal=true (refusing to attach worker)", name)
 	}
 	if taskID != "" {
 		if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
 			return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
+		}
+		if rid := strings.TrimSpace(existing.Labels[LabelRunnerID]); rid != "" && rid != b.cfg.RunnerID {
+			return fmt.Errorf("existing task network %s belongs to another runner (%s, this runner is %s)", name, rid, b.cfg.RunnerID)
 		}
 	}
 	return nil
@@ -530,6 +544,9 @@ func (b *DockerBackend) postNetworkCreate(
 	subnet *netip.Prefix, gateway *netip.Addr,
 ) (int, string, error) {
 	labels := map[string]string{LabelManagedBy: ManagedByRunner}
+	if b.cfg.RunnerID != "" {
+		labels[LabelRunnerID] = b.cfg.RunnerID
+	}
 	if taskID != "" {
 		labels[LabelTask] = taskID
 	}
@@ -604,7 +621,7 @@ func (b *DockerBackend) createTaskNetworkFromPool(ctx context.Context, name stri
 				return inspectErr
 			}
 			if found {
-				return validateExistingNetwork(existing, name, internal, taskID)
+				return b.validateExistingNetwork(existing, name, internal, taskID)
 			}
 			// A concurrent creator took the subnet. Re-read Docker's network
 			// list on the next attempt and allocate a different slot.
@@ -780,6 +797,7 @@ func (b *DockerBackend) createTaskEgressSidecar(
 			LabelTask:      taskID,
 			LabelComponent: ComponentProxy,
 			LabelManagedBy: ManagedByRunner,
+			LabelRunnerID:  b.cfg.RunnerID,
 		},
 		"HostConfig": hostConfig,
 	}
@@ -1260,6 +1278,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, req ExecR
 				LabelTask:      taskID,
 				LabelComponent: ComponentWorker,
 				LabelManagedBy: ManagedByRunner,
+				LabelRunnerID:  b.cfg.RunnerID,
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,

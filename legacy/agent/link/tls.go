@@ -132,6 +132,13 @@ func (e *UpgradeError) Error() string {
 // DialUpgrade performs TLS, then GET /v1/agent/link with the link Upgrade
 // token, and returns the raw duplex stream after 101.
 func DialUpgrade(ctx context.Context, endpoint string, cfg TLSClientConfig) (net.Conn, error) {
+	return DialUpgradeWithDialer(ctx, endpoint, cfg, nil)
+}
+
+// DialUpgradeWithDialer is DialUpgrade with an optional dial function. A nil
+// dial function connects directly; a proxy dialer tunnels the TCP connection
+// before the same TLS and HTTP upgrade handshake runs.
+func DialUpgradeWithDialer(ctx context.Context, endpoint string, cfg TLSClientConfig, dial DialContextFunc) (net.Conn, error) {
 	u, err := normalizeLinkURL(endpoint)
 	if err != nil {
 		return nil, err
@@ -143,8 +150,13 @@ func DialUpgrade(ctx context.Context, endpoint string, cfg TLSClientConfig) (net
 	if err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{Timeout: DefaultHandshakeTimeout}
-	raw, err := dialer.DialContext(ctx, "tcp", u.Host)
+	var raw net.Conn
+	if dial == nil {
+		dialer := &net.Dialer{Timeout: DefaultHandshakeTimeout}
+		raw, err = dialer.DialContext(ctx, "tcp", u.Host)
+	} else {
+		raw, err = dial(ctx, "tcp", u.Host)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("dial agent link: %w", err)
 	}
@@ -252,6 +264,13 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 
 // HTTPClient returns an HTTP/1.1-only client using the same pinned TLS config.
 func HTTPClient(timeout time.Duration, cfg TLSClientConfig) (*http.Client, error) {
+	return HTTPClientWithDialer(timeout, cfg, nil)
+}
+
+// HTTPClientWithDialer is HTTPClient with an optional dial function for the
+// TCP leg to the panel. The transport still performs its own pinned TLS
+// handshake after the dial function returns.
+func HTTPClientWithDialer(timeout time.Duration, cfg TLSClientConfig, dial DialContextFunc) (*http.Client, error) {
 	tlsConfig, err := NewTLSClientConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -260,6 +279,9 @@ func HTTPClient(timeout time.Duration, cfg TLSClientConfig) (*http.Client, error
 		Proxy:             nil,
 		ForceAttemptHTTP2: false,
 		TLSClientConfig:   tlsConfig,
+	}
+	if dial != nil {
+		tr.DialContext = dial
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}, nil
 }

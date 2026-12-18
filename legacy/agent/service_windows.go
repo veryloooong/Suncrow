@@ -126,8 +126,16 @@ func installAgentService(args []string) error {
 	fs := flag.NewFlagSet("install-service", flag.ExitOnError)
 	dataDir := fs.String("data-dir", envOr("SUNCROW_AGENT_DATA_DIR", defaultAgentDataDir()), "agent identity/data directory")
 	serverName := fs.String("server-name", envOr("SUNCROW_AGENT_SERVER_NAME", ""), "TLS server name")
+	proxy := fs.String("proxy", envOr("SUNCROW_CONNECT_PROXY", ""), "outbound proxy to persist in agent.json for the service")
+	persistProxy := fs.Bool("persist-proxy", false, "persist --proxy in agent.json before installing the service")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if strings.TrimSpace(*proxy) != "" && !*persistProxy {
+		return fmt.Errorf("install-service does not store proxy credentials in the service command line; rerun with --persist-proxy to save it in agent.json")
+	}
+	if *persistProxy && strings.TrimSpace(*proxy) == "" {
+		return fmt.Errorf("--persist-proxy requires --proxy or SUNCROW_CONNECT_PROXY")
 	}
 	if err := secureAgentDataDir(*dataDir); err != nil {
 		return fmt.Errorf("secure agent data directory: %w", err)
@@ -135,6 +143,11 @@ func installAgentService(args []string) error {
 	for _, name := range []string{"agent.json", "agent.crt", "agent.key", "ca.crt"} {
 		if _, err := os.Stat(filepath.Join(*dataDir, name)); err != nil {
 			return fmt.Errorf("agent identity is incomplete (%s): run 'enroll --run=false' first", name)
+		}
+	}
+	if *persistProxy {
+		if err := agent.SaveConnectProxy(*dataDir, *proxy); err != nil {
+			return err
 		}
 	}
 	exe, err := os.Executable()

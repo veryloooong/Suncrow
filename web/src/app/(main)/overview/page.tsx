@@ -499,10 +499,15 @@ export default function DashboardPage() {
       low: findingStats?.low ?? findingsBySev.low,
     };
     const segments = [
-      { key: "critical", label: t("Critical"), count: severity.critical, color: "#e11d48", dot: "bg-rose-600" },
-      { key: "high", label: t("High"), count: severity.high, color: "#ef4444", dot: "bg-red-500" },
-      { key: "medium", label: t("Medium"), count: severity.medium, color: "#f59e0b", dot: "bg-amber-500" },
-      { key: "low", label: t("Low"), count: severity.low, color: "#64748b", dot: "bg-slate-500" },
+      { key: "critical", label: t("Critical"), count: severity.critical, color: "var(--destructive)" },
+      {
+        key: "high",
+        label: t("High"),
+        count: severity.high,
+        color: "color-mix(in oklab, var(--destructive) 68%, var(--warning))",
+      },
+      { key: "medium", label: t("Medium"), count: severity.medium, color: "var(--warning)" },
+      { key: "low", label: t("Low"), count: severity.low, color: "var(--muted-foreground)" },
     ];
     const severityTotal = segments.reduce((sum, segment) => sum + segment.count, 0);
     const total = findingStats?.total ?? severityTotal;
@@ -538,21 +543,21 @@ export default function DashboardPage() {
         label: t("Pending"),
         count: findingStats.pending,
         width: share(findingStats.pending),
-        bar: "bg-amber-500",
+        bar: "bg-warning",
       },
       {
         key: "submitted",
         label: t("Submitted"),
         count: findingStats.submitted,
         width: share(findingStats.submitted),
-        bar: "bg-sky-500",
+        bar: "bg-info",
       },
       {
         key: "accepted",
         label: t("Accepted"),
         count: findingStats.accepted,
         width: share(findingStats.accepted),
-        bar: "bg-emerald-500",
+        bar: "bg-success",
       },
     ];
   }, [findingStats]);
@@ -787,7 +792,7 @@ export default function DashboardPage() {
             <div className="min-w-0 flex-1 space-y-1.5">
               {risk.segments.map((segment) => (
                 <div key={segment.key} className="flex items-center gap-2 text-[11px]">
-                  <span className={cn("size-1.5 shrink-0 rounded-full", segment.dot)} />
+                  <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: segment.color }} />
                   <span className="min-w-0 flex-1 truncate text-muted-foreground">{segment.label}</span>
                   <span className="font-semibold tabular-nums">{segment.count}</span>
                   <span className="w-7 text-right text-[10px] tabular-nums text-muted-foreground">

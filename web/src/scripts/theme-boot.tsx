@@ -7,7 +7,7 @@
  * preventing layout or theme flicker and keeping RootLayout fully static.
  */
 import { PREFERENCE_DEFAULTS, PREFERENCE_PERSISTENCE } from "@/lib/preferences/preferences-config";
-import { LEGACY_THEME_PRESET_VALUES, SUNCROW_FAMILY_PRESETS } from "@/lib/preferences/theme";
+import { LEGACY_THEME_PRESET_VALUES, SUNCROW_FAMILY_PRESETS, THEME_PRESET_VALUES } from "@/lib/preferences/theme";
 
 export function ThemeBootScript() {
   const persistence = JSON.stringify({
@@ -32,6 +32,7 @@ export function ThemeBootScript() {
 
   const legacyPresets = JSON.stringify(LEGACY_THEME_PRESET_VALUES);
   const familyPresets = JSON.stringify(SUNCROW_FAMILY_PRESETS);
+  const presetValues = JSON.stringify(THEME_PRESET_VALUES);
 
   const code = `
     (function () {
@@ -41,6 +42,7 @@ export function ThemeBootScript() {
         var DEFAULTS = ${defaults};
         var LEGACY_PRESETS = ${legacyPresets};
         var FAMILY_PRESETS = ${familyPresets};
+        var PRESET_VALUES = ${presetValues};
 
         function readCookie(name) {
           var match = document.cookie.split("; ").find(function(c) {
@@ -90,7 +92,8 @@ export function ThemeBootScript() {
           mode === "system" && window.matchMedia
             ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
             : mode;
-        var preset = LEGACY_PRESETS[rawPreset] || rawPreset || DEFAULTS.theme_preset;
+        var mappedPreset = LEGACY_PRESETS[rawPreset] || rawPreset || DEFAULTS.theme_preset;
+        var preset = PRESET_VALUES.indexOf(mappedPreset) >= 0 ? mappedPreset : DEFAULTS.theme_preset;
         var family = FAMILY_PRESETS.indexOf(preset) >= 0 ? "suncrow" : "";
         var font = rawFont || DEFAULTS.font;
         var contentLayout = rawContentLayout || DEFAULTS.content_layout;
