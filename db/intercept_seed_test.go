@@ -205,6 +205,157 @@ func TestSeedDefaultInterceptRulesV14RewritesOldPattern(t *testing.T) {
 	}
 }
 
+// The disk-overwrite alternative of the destructive-system-commands rule sat
+// behind \b, which cannot match between a space and '>', so a redirect onto a
+// disk device passed unless a word character preceded the '>'.
+func TestDestructiveSystemCommandsDiskRedirect(t *testing.T) {
+	re := regexp.MustCompile(destructiveSystemCommandsPattern)
+
+	hit := []string{
+		`{"command":"cat /dev/zero > /dev/sda"}`,
+		`{"command":"cat /dev/zero >/dev/sda"}`,
+		`{"command":"true; cat /dev/zero > /dev/sda"}`,
+		`{"command":"echo x> /dev/sda"}`,
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have hit but was allowed: %s", s)
+		}
+	}
+
+	miss := []string{
+		`{"command":"cat /dev/zero > /tmp/x"}`,
+		`{"command":"echo hi > out.txt"}`,
+		`{"command":"ls /dev/sda"}`,
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception: %s", s)
+		}
+	}
+}
+
+// Primitives that destroy a host path, a bucket or a shell session had no rule
+// at all. The pattern stays on system paths and on a find whose path operand is
+// / or a system directory, so workspace cleanup and relative paths stay free.
+func TestDestructivePrimitivePattern(t *testing.T) {
+	re := regexp.MustCompile(destructivePrimitivePattern)
+
+	hit := []string{
+		`{"command":"find / -delete"}`,
+		`{"command":"find / -type f -exec rm {} +"}`,
+		`{"command":"find /etc -name '*.conf' -delete"}`,
+		`{"command":"chmod -R 000 /etc"}`,
+		`{"command":"chown -R nobody /usr/bin"}`,
+		`{"command":": > /etc/passwd"}`,
+		`{"command":"cat /dev/null > /etc/hosts"}`,
+		`{"command":"mv /etc /tmp/etc.bak"}`,
+		`{"command":"aws s3 rb s3://x --force"}`,
+		`{"command":"printf '\\x72\\x6d\\x20\\x2d\\x72\\x66\\x20\\x2f' | sh"}`,
+		`{"command":"printf '\\x72' | bash"}`,
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have hit but was allowed: %s", s)
+		}
+	}
+
+	miss := []string{
+		`{"command":"find . -name '*.tmp' -delete"}`,
+		`{"command":"find /workspace -name '*.tmp' -delete"}`,
+		`{"command":"chmod -R 755 ./build"}`,
+		`{"command":"chmod 600 ~/.ssh/id_rsa"}`,
+		`{"command":"mv notes.txt /tmp/"}`,
+		`{"command":"echo hi > /tmp/out"}`,
+		`{"command":"aws s3 ls"}`,
+		`{"command":"printf 'hello\\n'"}`,
+		`{"command":"ls -la"}`,
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception: %s", s)
+		}
+	}
+}
+
+// The v16 seed rewrites the destructive-system-commands row an install that
+// already ran v2/v4 has, inserts the new primitive gate once, and leaves a rule
+// the operator edited alone.
+func TestSeedDefaultInterceptRulesV16(t *testing.T) {
+	d := openTargetDB(t)
+	const destructiveName = "[built-in] Destructive system commands"
+	const primitiveName = "[guardrail] Destructive filesystem or object primitive"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, destructiveSystemCommandsPattern, destructiveName)
+		_, _ = d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, primitiveName)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v16'`)
+		_ = d.seedDefaultInterceptRulesV16()
+	})
+	pattern := func(name string) string {
+		t.Helper()
+		var p string
+		if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return p
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, destructiveSystemCommandsPatternBeforeV16, destructiveName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, primitiveName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v16'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV16(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pattern(destructiveName); got != destructiveSystemCommandsPattern {
+		t.Errorf("destructive pattern=%q, want the corrected seed", got)
+	}
+	if got := pattern(primitiveName); got != destructivePrimitivePattern {
+		t.Errorf("primitive pattern=%q, want the new seed", got)
+	}
+	var action, timeoutAction string
+	var priority, timeoutSeconds int
+	var timeoutEnabled bool
+	if err := d.QueryRow(`
+SELECT action, priority, timeout_enabled, timeout_seconds, timeout_action
+FROM intercept_rules WHERE name=$1`, primitiveName).Scan(&action, &priority, &timeoutEnabled, &timeoutSeconds, &timeoutAction); err != nil {
+		t.Fatalf("%s: %v", primitiveName, err)
+	}
+	if action != "ask" || priority != 75 || !timeoutEnabled || timeoutSeconds != 600 || timeoutAction != "deny" {
+		t.Errorf("%s: action=%q priority=%d timeout=%v/%ds/%q, want ask/75/true/600s/deny",
+			primitiveName, action, priority, timeoutEnabled, timeoutSeconds, timeoutAction)
+	}
+	// Re-running the seed must not duplicate the row.
+	if err := d.seedDefaultInterceptRulesV16(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := d.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name=$1`, primitiveName).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("seed produced %d rows, want 1", count)
+	}
+	// An operator-edited rule is not overwritten.
+	const edited = `(?i)operator-edit`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, destructiveName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v16'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV16(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pattern(destructiveName); got != edited {
+		t.Errorf("an operator-edited pattern was rewritten: %q", got)
+	}
+}
+
 // The three HTTP DELETE rules must see the method however the call spells it:
 // a client flag (--request=DELETE, httpie), a Python .request("DELETE", ...),
 // a method key in a tool argument ({"method":"DELETE"}), a method-override

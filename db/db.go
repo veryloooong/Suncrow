@@ -434,6 +434,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV15(); err != nil {
 		return fmt.Errorf("seed intercept rules v15: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV16(); err != nil {
+		return fmt.Errorf("seed intercept rules v16: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -740,12 +743,41 @@ ON CONFLICT DO NOTHING`,
 
 // destructiveSystemCommandsPattern is the v2 "Destructive system commands"
 // pattern with the same separate-flag fix: `rm -r -f /` is as destructive as
-// `rm -rf /` (GHSA-2crf).
-const destructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
+// `rm -rf /` (GHSA-2crf). The disk-overwrite alternative sits outside the \b
+// group: \b cannot match between a space and '>', so `cat /dev/zero > /dev/sda`
+// passed while `echo x> /dev/sda` was denied.
+const destructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot)|>\s*/dev/sd`
+
+// The same text before v16 moved the disk-overwrite alternative out, kept so the
+// upgrade can tell an untouched row from one the operator edited.
+const destructiveSystemCommandsPatternBeforeV16 = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
 
 // oldDestructiveSystemCommandsPattern is the v2 text before GHSA-2crf; the v4
 // seed rewrites a row that still carries it.
 const oldDestructiveSystemCommandsPattern = `(?i)\b(rm\s+-rf\s+/|mkfs|dd\s+if=|:\(\)\s*\{|shutdown|reboot|>\s*/dev/sd)`
+
+// systemPathDirs are the directories a destructive primitive must point at
+// before it is worth an approval. /app is the panel's own tree and /home is left
+// out, so task files and a user's own files do not ask.
+const systemPathDirs = `(?:etc|usr|var|boot|root|bin|sbin|lib|lib64|sys|proc|dev|opt)`
+
+// destructivePrimitivePattern covers primitives that destroy a host path, an
+// object store or a shell session and had no rule at all: find -delete and
+// find -exec rm, a recursive chmod/chown or an mv of a system path, a redirect
+// that empties a system file, `aws s3 rb`, and an encoded payload piped into a
+// shell. It is not key-anchored, so it also sees a tool argument under any key.
+//
+// shortcut: only the first path operand of find is checked, so `cd /etc && find
+// . -delete` passes; no text pattern resolves a path built at runtime.
+const destructivePrimitivePattern = `(?i)` +
+	`\bfind\s+(?:/(?:\s|["']|$)|/` + systemPathDirs + `(?:/|\s))[^;|&]{0,200}?(?:-delete\b|-exec\s+(?:rm|shred)\b)` +
+	`|\b(?:chmod|chown)\s+(?:-[a-z-]+\s+)*[^;|&]{0,80}?/` + systemPathDirs + `(?:/|\b)` +
+	`|\bmv\s+(?:-[a-z-]+\s+)*/` + systemPathDirs + `(?:/|\b)` +
+	`|>\s*/` + systemPathDirs + `(?:/|\b)` +
+	`|\baws\s+s3\s+rb\b` +
+	`|\bprintf\b[^|]{0,200}\|\s*(?:ba|z|da|k|fi)?sh\b`
+
+const destructivePrimitiveMessage = "Approval needed: this call deletes or rewrites a system path, removes a bucket, or pipes an encoded payload into a shell; review it before approving."
 
 // seedDefaultInterceptRulesV2 migrates the two safety patterns that used to be
 // hard-coded in guard.go (destructive shell + data-exfil pipe) into ordinary
@@ -1380,6 +1412,32 @@ func (d *DB) seedDefaultInterceptRulesV15() error {
 	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
 		serverSecretAccessPattern, name, oldServerSecretAccessPattern); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting(key, "done")
+}
+
+// seedDefaultInterceptRulesV16 moves the disk-overwrite alternative of the
+// destructive-system-commands rule out of its \b group, where it could never
+// match a redirect preceded by a space, and adds the approval gate for the
+// primitives that had no rule at all. A row whose pattern no longer equals the
+// old seed was edited by the operator and is left alone.
+func (d *DB) seedDefaultInterceptRulesV16() error {
+	const key = "intercept_default_rules_v16"
+	if v, _, _ := d.GetSetting(key); v == "done" {
+		return nil
+	}
+	const destructiveName = "[built-in] Destructive system commands"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		destructiveSystemCommandsPattern, destructiveName, destructiveSystemCommandsPatternBeforeV16); err != nil {
+		return fmt.Errorf("rule %q: %w", destructiveName, err)
+	}
+	const primitiveName = "[guardrail] Destructive filesystem or object primitive"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 75, 'tool_input', 'regex', $2, 'ask', $3, true, 600, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		primitiveName, destructivePrimitivePattern, destructivePrimitiveMessage); err != nil {
+		return fmt.Errorf("rule %q: %w", primitiveName, err)
 	}
 	return d.SetSetting(key, "done")
 }
