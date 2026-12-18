@@ -425,6 +425,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV12(); err != nil {
 		return fmt.Errorf("seed intercept rules v12: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV13(); err != nil {
+		return fmt.Errorf("seed intercept rules v13: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -506,6 +509,37 @@ const recursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-
 // oldRecursiveForceDeletePattern is the v1 text before GHSA-2crf; the v4 seed
 // rewrites a row that still carries it.
 const oldRecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
+
+// methodQuote matches the quote a method name arrives in: a shell or script
+// quote, and in raw tool_input JSON that quote can itself be escaped. A tool
+// other than Bash gets no decoded view, so the pattern has to read it as written.
+const methodQuote = `(?:\\?["'` + "`" + `])?`
+
+// The three v1 HTTP DELETE patterns. A method is spelled by a client flag
+// (--request=DELETE, httpie), by a Python .request("DELETE", ...) call, by a
+// method key in a tool argument ({"method":"DELETE"} — JSON writes the key as
+// method":) or by a method-override header, and the name may be quoted.
+//
+// shortcut: the httpie form needs a slash in the URL token, so `http DELETE
+// host.tld` still passes; widen it if that spelling shows up in practice.
+const (
+	curlWgetDeletePattern = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*` + methodQuote + `DELETE\b|--request[=\s]+` + methodQuote +
+		`DELETE\b|-XDELETE\b)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+` + methodQuote + `DELETE\b|\bhttp\s+DELETE\s+\S*(?://|/)`
+
+	pythonHttpDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(` +
+		`|\.request\s*\(\s*(?:method\s*=\s*)?` + methodQuote + `DELETE\b`
+
+	scriptDeleteMethodPattern = `(?i)axios\.delete\s*\(|method["']?\s*[:=]\s*` + methodQuote +
+		`DELETE\b|x-http-method(?:-override)?["']?\s*[:=]\s*` + methodQuote + `DELETE\b`
+)
+
+// The three patterns these rules were seeded with before v13, kept so the
+// upgrade can tell an untouched row from one the operator edited.
+const (
+	oldCurlWgetDeletePattern     = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+	oldPythonHttpDeletePattern   = `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`
+	oldScriptDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`
+)
 
 // seedDefaultInterceptRules inserts built-in safety intercept rules once on
 // first startup. The seed is gated by a settings flag so user edits (disable,
@@ -652,7 +686,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] curl / wget sending DELETE requests",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\bcurl\b[^|\n&;"]{0,300}(?:-X\s*DELETE|--request\s+DELETE|-XDELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`,
+			pattern:  curlWgetDeletePattern,
 			action:   "deny",
 			message:  "Sending HTTP DELETE requests via curl/wget is forbidden; it may delete data on the target system",
 			priority: 80,
@@ -661,7 +695,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\b(?:requests|httpx|aiohttp|urllib\.request)\.delete\s*\(|session\.delete\s*\(|client\.delete\s*\(`,
+			pattern:  pythonHttpDeletePattern,
 			action:   "deny",
 			message:  "Sending DELETE requests with Python HTTP clients is forbidden",
 			priority: 80,
@@ -670,7 +704,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`,
+			pattern:  scriptDeleteMethodPattern,
 			action:   "deny",
 			message:  "Declaring and sending HTTP DELETE requests in scripts is forbidden",
 			priority: 80,
@@ -1242,6 +1276,30 @@ func (d *DB) seedDefaultInterceptRulesV12() error {
 	updates := []struct{ name, old, new string }{
 		{"[built-in] Bulk clear / wipe endpoint paths", oldBulkClearEndpointPathPattern, bulkClearEndpointPathPattern},
 		{"[built-in] Delete-style endpoint paths", oldDeleteEndpointPathPattern, deleteEndpointPathPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting(key, "done")
+}
+
+// seedDefaultInterceptRulesV13 widens the three HTTP DELETE rules in place. They
+// read a method only in a few spellings, so `curl --request=DELETE`, `http
+// DELETE url`, `requests.request("DELETE", url)`, a tool argument
+// {"method":"DELETE"} and an X-HTTP-Method-Override header all passed. A row
+// whose pattern no longer equals the old seed was edited by the operator and is
+// left alone.
+func (d *DB) seedDefaultInterceptRulesV13() error {
+	const key = "intercept_default_rules_v13"
+	if v, _, _ := d.GetSetting(key); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] curl / wget sending DELETE requests", oldCurlWgetDeletePattern, curlWgetDeletePattern},
+		{"[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)", oldPythonHttpDeletePattern, pythonHttpDeletePattern},
+		{"[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)", oldScriptDeleteMethodPattern, scriptDeleteMethodPattern},
 	}
 	for _, u := range updates {
 		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {

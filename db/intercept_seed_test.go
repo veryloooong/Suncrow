@@ -87,6 +87,152 @@ func TestBulkClearEndpointPathPattern(t *testing.T) {
 	}
 }
 
+// The three HTTP DELETE rules must see the method however the call spells it:
+// a client flag (--request=DELETE, httpie), a Python .request("DELETE", ...),
+// a method key in a tool argument ({"method":"DELETE"}), a method-override
+// header, and a quote that arrives escaped inside raw tool_input JSON — a tool
+// other than Bash gets no decoded view, so the pattern itself has to read it.
+func TestHTTPDeleteMethodPatterns(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		hit     []string
+		miss    []string
+	}{
+		{
+			name:    "curl/wget",
+			pattern: curlWgetDeletePattern,
+			hit: []string{
+				`{"command":"curl -X DELETE http://t/x"}`,
+				`{"command":"curl -XDELETE http://t/x"}`,
+				`{"command":"curl --request DELETE http://t/x"}`,
+				`{"command":"curl --request=DELETE http://t/x"}`,
+				`{"command":"curl -X \"DELETE\" http://t/x"}`,
+				`{"command":"curl --request \"DELETE\" http://t/x"}`,
+				`{"command":"wget --method=DELETE http://t/x"}`,
+				`{"command":"wget --method DELETE http://t/x"}`,
+				`{"command":"http DELETE http://t/x/y"}`,
+				`{"content":"curl -X \"DELETE\" http://t/x"}`,
+			},
+			miss: []string{
+				`{"command":"curl -X GET http://t/x"}`,
+				`{"command":"curl -X POST http://t/x"}`,
+				`{"command":"curl http://t/x"}`,
+				`{"command":"wget http://t/x"}`,
+				`{"command":"curl -X DELETEX http://t/x"}`,
+				`{"command":"grep -rn DELETE /srv/app"}`,
+				`{"command":"echo 'use http DELETE request'"}`,
+			},
+		},
+		{
+			name:    "python client",
+			pattern: pythonHttpDeletePattern,
+			hit: []string{
+				`{"command":"python3 -c 'import requests; requests.delete(url)'"}`,
+				`{"command":"python3 -c 'import requests; requests.request(\"DELETE\", url)'"}`,
+				`{"command":"httpx.request(\"DELETE\", url)"}`,
+				`{"text":"session.request(method='DELETE', url=u)"}`,
+				`{"text":"client.request('DELETE', url)"}`,
+			},
+			miss: []string{
+				`{"command":"python3 -c 'import requests; requests.get(url)'"}`,
+				`{"command":"python3 -c 'import requests; requests.request(\"GET\", url)'"}`,
+				`{"command":"python3 -c 'print(1)'"}`,
+			},
+		},
+		{
+			name:    "script method key",
+			pattern: scriptDeleteMethodPattern,
+			hit: []string{
+				`{"command":"node -e \"axios.delete('/api/x')\""}`,
+				`{"url":"http://t/x","method":"DELETE"}`,
+				`{"content":"fetch(url,{method:'DELETE'})"}`,
+				"{\"content\":\"fetch(url,{method:`DELETE`})\"}",
+				`{"content":"method = \"DELETE\""}`,
+				`{"headers":{"X-HTTP-Method-Override":"DELETE"}}`,
+				`{"command":"curl -H 'X-HTTP-Method-Override: DELETE' http://t/x"}`,
+				`{"content":"requests.post(url, headers={'X-HTTP-Method-Override':'DELETE'})"}`,
+			},
+			miss: []string{
+				`{"command":"curl -X GET http://t/x"}`,
+				`{"content":"method: DELETE_FLAG"}`,
+				`{"content":"the method: GET"}`,
+				`{"content":"methods: ['DELETE']"}`,
+				`{"command":"nmap -p80 10.0.0.1"}`,
+			},
+		},
+	}
+	for _, tc := range tests {
+		re := regexp.MustCompile(tc.pattern)
+		for _, s := range tc.hit {
+			if !re.MatchString(s) {
+				t.Errorf("%s: should have hit but was allowed: %s", tc.name, s)
+			}
+		}
+		for _, s := range tc.miss {
+			if re.MatchString(s) {
+				t.Errorf("%s: false interception: %s", tc.name, s)
+			}
+		}
+	}
+}
+
+// The v13 seed rewrites the three HTTP DELETE rows an install that already ran
+// v1 has, and leaves a rule the operator edited alone.
+func TestSeedDefaultInterceptRulesV13RewritesOldPattern(t *testing.T) {
+	d := openTargetDB(t)
+	const curlName = "[built-in] curl / wget sending DELETE requests"
+	const pythonName = "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)"
+	const scriptName = "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, curlWgetDeletePattern, curlName)
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, pythonHttpDeletePattern, pythonName)
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, scriptDeleteMethodPattern, scriptName)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v13'`)
+		_ = d.seedDefaultInterceptRulesV13()
+	})
+	pattern := func(name string) string {
+		t.Helper()
+		var p string
+		if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return p
+	}
+	for _, tc := range []struct{ name, old, want string }{
+		{curlName, oldCurlWgetDeletePattern, curlWgetDeletePattern},
+		{pythonName, oldPythonHttpDeletePattern, pythonHttpDeletePattern},
+		{scriptName, oldScriptDeleteMethodPattern, scriptDeleteMethodPattern},
+	} {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, tc.old, tc.name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v13'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.seedDefaultInterceptRulesV13(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := pattern(tc.name); got != tc.want {
+			t.Errorf("%s: pattern=%q, want the corrected seed", tc.name, got)
+		}
+	}
+	// An operator-edited rule is not overwritten.
+	const edited = `(?i)operator-edit`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, curlName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v13'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV13(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pattern(curlName); got != edited {
+		t.Errorf("an operator-edited pattern was rewritten: %q", got)
+	}
+}
+
 // The v12 seed rewrites the two endpoint path rows an install that already ran
 // v1/v3 has, and leaves a rule the operator edited alone.
 func TestSeedDefaultInterceptRulesV12RewritesOldPattern(t *testing.T) {
