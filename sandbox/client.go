@@ -51,6 +51,10 @@ func NewClientWithTransport(baseURL, token string, tr *http.Transport) *Client {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
+	return c.doJSONWithHTTP(ctx, c.http, method, path, reqBody, out)
+}
+
+func (c *Client) doJSONWithHTTP(ctx context.Context, hc *http.Client, method, path string, reqBody, out any) error {
 	if c == nil || c.baseURL == "" {
 		return fmt.Errorf("%w: runner URL is empty", ErrRunnerUnavailable)
 	}
@@ -72,7 +76,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	resp, err := c.http.Do(req)
+	if hc == nil {
+		hc = c.http
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("runner request canceled: %w", ctx.Err())
@@ -182,8 +189,37 @@ func (c *Client) Exec(ctx context.Context, taskID string, req ExecRequest) (Exec
 		return ExecResponse{}, err
 	}
 	var out ExecResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec", req, &out)
+	hc, cleanup := c.execHTTPClient()
+	if cleanup != nil {
+		defer cleanup()
+	}
+	err := c.doJSONWithHTTP(ctx, hc, http.MethodPost, "/v1/tasks/"+url.PathEscape(taskID)+"/exec", req, &out)
 	return out, err
+}
+
+// execHTTPClient returns a non-pooled client for the exec endpoint: an exec
+// response can be large and slow, and a dedicated connection keeps its framing
+// and lifecycle independent of concurrent health/kill/delete JSON calls.
+func (c *Client) execHTTPClient() (*http.Client, func()) {
+	if c == nil || c.http == nil {
+		return nil, nil
+	}
+	if base, ok := c.http.Transport.(*http.Transport); ok && base != nil {
+		tr := base.Clone()
+		tr.DisableKeepAlives = true
+		tr.MaxIdleConns = 0
+		tr.MaxIdleConnsPerHost = -1
+		hc := *c.http
+		hc.Transport = tr
+		return &hc, tr.CloseIdleConnections
+	}
+	hc := *c.http
+	if hc.Transport == nil {
+		tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
+		hc.Transport = tr
+		return &hc, tr.CloseIdleConnections
+	}
+	return &hc, nil
 }
 
 // Kill calls POST /v1/tasks/{id}/kill.

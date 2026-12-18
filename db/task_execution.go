@@ -642,12 +642,12 @@ SELECT id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).
 	}
 
 	var (
-		reservationID string
+		reservationID   string
 		egressCompanyID int64
-		worker        sql.NullString
-		tunnel        string
-		oldRevision   int64
-		oldRaw        []byte
+		worker          sql.NullString
+		tunnel          string
+		oldRevision     int64
+		oldRaw          []byte
 	)
 	err = tx.QueryRowContext(ctx, `
 SELECT reservation_id::text, company_id, worker_runner_id::text, tunnel_runner_id::text,

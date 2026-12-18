@@ -124,13 +124,15 @@ type Server struct {
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
 
-	loginLimit     *loginLimiter    // per-IP attempt limit on POST /api/auth/login
-	accountLimit   *usernameLimiter // progressive per-username backoff on POST /api/auth/login
-	pwdLimit       *loginLimiter    // attempt limit on POST /api/auth/change-password (IP + session token)
-	trustedProxies []netip.Prefix   // SUNCROW_TRUSTED_PROXIES; see clientIP
-	microsoftOIDC  *microsoftOIDC   // nil unless Microsoft Entra ID SSO is configured
-	ssoCodesMu     sync.Mutex
-	ssoCodes       map[string]ssoExchange
+	loginLimit         *loginLimiter    // per-IP attempt limit on POST /api/auth/login
+	accountLimit       *usernameLimiter // progressive per-username backoff on POST /api/auth/login
+	pwdLimit           *loginLimiter    // attempt limit on POST /api/auth/change-password (IP + session token)
+	trustedProxies     []netip.Prefix   // SUNCROW_TRUSTED_PROXIES; see clientIP
+	mcpAllowed         []netip.Prefix   // SUNCROW_MCP_ALLOWED_CIDRS
+	mcpAllowConfigured bool
+	microsoftOIDC      *microsoftOIDC // nil unless Microsoft Entra ID SSO is configured
+	ssoCodesMu         sync.Mutex
+	ssoCodes           map[string]ssoExchange
 
 	// concMu serializes concurrency-cap decisions (admission + reconcile) so a
 	// scheduler tick and an HTTP settings change / task creation can't both count
@@ -222,6 +224,10 @@ type Server struct {
 	// the persisted current profile at every new LLM call.
 	taskAgentMu sync.Mutex
 	taskAgents  map[string]*taskAgentBundle
+	// triageRunning guards one in-flight finding-triage run per task (triage
+	// tasks run a single restricted main-agent run, not planner/worker loops).
+	triageMu      sync.Mutex
+	triageRunning map[string]bool
 
 	// Cold task archives run through one persistent FIFO worker. The buffered wake
 	// channel coalesces enqueue bursts; the database remains the source of truth.
@@ -325,6 +331,18 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
+	})
+	// Triage tasks never start the planner/worker loops; their single run uses
+	// the mainagent provider, so readiness must follow that role instead.
+	s.engine.SetTaskReadiness(func(t *Task) bool {
+		if t == nil {
+			return false
+		}
+		if t.TaskMode == db.TaskModeTriage {
+			return s.taskRuntimeAvailable(t, "mainagent")
+		}
+		p, w := s.engine.snapshotFor(t)
+		return p != nil && w != nil
 	})
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
@@ -500,6 +518,14 @@ func (s *Server) restoreTaskRuntimes() {
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+			if t.TaskMode == db.TaskModeTriage {
+				// Triage runs a single restricted main-agent session, not the
+				// planner/worker loops; paused tasks stay parked until resume.
+				if !lifecycle.Paused && !s.engine.IsPaused(t.ID) {
+					s.startTriageTask(t)
+				}
+				continue
+			}
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -963,6 +989,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PATCH /api/task-templates/{id}", perm.Operate, s.pgUpdateTaskTemplate)
 	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Operate, s.pgDeleteTaskTemplate)
 	s.handle(mux, "GET /api/tasks/{id}", perm.View, s.getTask)
+	s.handle(mux, "GET /api/tasks/{id}/finding-cases", perm.View, s.listFindingCases)
+	s.handle(mux, "POST /api/tasks/{id}/finding-cases", perm.Operate, s.createFindingCase)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.View, s.taskOutcome)
 	s.handle(mux, "GET /api/tasks/{id}/execution", perm.View, s.taskExecutionGet)
 	s.handle(mux, "POST /api/tasks/{id}/execution/preflight", perm.Operate, s.taskExecutionPreflight)
@@ -995,7 +1023,15 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/task-archives/delete/batch", perm.SystemAdmin, s.deleteTaskArchivesBatch)
 	s.handle(mux, "GET /api/tasks/{id}/coverage", perm.View, s.taskCoverage)
 	s.handle(mux, "GET /api/tasks/{id}/coverage-graph", perm.View, s.taskCoverageGraph)
+	s.handle(mux, "GET /api/tasks/{id}/coverage/frontier", perm.View, s.taskCoverageFrontier)
+	s.handle(mux, "POST /api/tasks/{id}/coverage/waiver", perm.Operate, s.taskCoverageWaive)
 	s.handle(mux, "GET /api/tasks/{id}/asset-refs", perm.View, s.taskAssetRefs)
+	s.handle(mux, "GET /api/asset-priorities", perm.View, s.globalAssetPriorities)
+	s.handle(mux, "POST /api/asset-priorities/refresh", perm.Operate, s.refreshGlobalAssetPriorities)
+	s.handle(mux, "GET /api/asset-priorities/{scoreID}/history", perm.View, s.globalAssetPriorityHistory)
+	s.handle(mux, "GET /api/asset-priorities/{scoreID}/business-impact", perm.View, s.globalAssetPriorityBusinessImpact)
+	s.handle(mux, "PUT /api/asset-priorities/{scoreID}/business-impact", perm.Operate, s.setGlobalAssetPriorityBusinessImpact)
+	s.handle(mux, "GET /api/asset-priorities/{scoreID}/business-impact/history", perm.View, s.globalAssetPriorityBusinessImpactHistory)
 	s.handle(mux, "GET /api/tasks/{id}/priority-entries", perm.View, s.taskPriorityEntries)
 	s.handle(mux, "GET /api/tasks/{id}/priority-decisions", perm.View, s.taskPriorityDecisions)
 	s.handle(mux, "POST /api/tasks/{id}/priority-entries/refresh", perm.Operate, s.refreshTaskPriorityEntries)
@@ -1260,6 +1296,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/exploration/findings/stats", perm.View, s.findingStats)
 	s.handle(mux, "GET /api/exploration/findings/export", perm.View, s.findingsExport)
 	s.registerFindingTraffic(mux)
+	s.handle(mux, "GET /api/exploration/finding-cases/{case_id}", perm.View, s.getFindingCase)
+	s.handle(mux, "POST /api/exploration/finding-cases/{case_id}/merge", perm.Operate, s.mergeIntoFindingCase)
+	s.handle(mux, "POST /api/exploration/finding-cases/{case_id}/detach", perm.Operate, s.detachFindingCaseMember)
+	s.handle(mux, "POST /api/exploration/finding-cases/{case_id}/review", perm.Operate, s.reviewFindingCase)
+	s.handle(mux, "PATCH /api/exploration/finding-cases/{case_id}/report", perm.Operate, s.updateFindingCaseReport)
 	s.handle(mux, "GET /api/exploration/findings/{id}", perm.View, s.getFinding)
 	s.handle(mux, "POST /api/exploration/findings/{id}/report/zh", perm.View, s.ensureFindingReportZH)
 	s.handle(mux, "GET /api/exploration/findings/{id}/lineage", perm.View, s.findingLineage)
@@ -1573,6 +1614,11 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 		if r.URL.Path == "/api/target-gate/posture" {
 			w.Header().Set("Cache-Control", "no-store")
 		}
+		// MCP source allowlist runs before authentication/session validation so a
+		// disallowed origin cannot use the endpoint as a bearer-token oracle.
+		if r.URL.Path == mcpServerPath && s.denyMCPBySource(w, r) {
+			return
+		}
 		securedAPI.ServeHTTP(w, r)
 	})
 	root := http.NewServeMux()
@@ -1782,7 +1828,13 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
+		if t.TaskMode == db.TaskModeTriage {
+			if lc := t.lifecycleSnapshot(); !lc.Paused && !isTerminalStatus(lc.Status) && !s.engine.IsPaused(t.ID) {
+				s.startTriageTask(t)
+			}
+		} else {
+			s.engine.Run(s.ctx, t)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
@@ -2325,6 +2377,7 @@ type createTaskReq struct {
 	TargetGate           *bool    `json:"target_gate,omitempty"`       // approval gate for asset targets; omitted/null defaults ON for scoped tasks (company_ids or intercept_rules) and OFF otherwise; pass false to explicitly opt out
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
+	TaskMode             string   `json:"task_mode,omitempty"`         // goal (default) or coverage: coverage adds a completion gate over operator-approved frontier cells
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2357,6 +2410,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	req.TaskMode = strings.ToLower(strings.TrimSpace(req.TaskMode))
+	if req.TaskMode == "" {
+		req.TaskMode = db.TaskModeGoal
+	}
+	if !db.ValidTaskMode(req.TaskMode) {
+		writeErr(w, 400, "task_mode must be goal, coverage or triage")
 		return
 	}
 	if req.TimeoutSeconds < 0 {
@@ -2427,9 +2488,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "category_mode must be auto, manual, or none")
 		return
 	}
-	if err := s.checkSandboxReady(r.Context()); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err.Error())
-		return
+	if req.TaskMode != db.TaskModeTriage {
+		if err := s.checkSandboxReady(r.Context()); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 	}
 	var createdBy *int64
 	if p := s.requestPrincipal(r); p != nil && p.User != nil && p.User.ID > 0 {
@@ -2443,6 +2506,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled: req.CoverageEnabled,
+		TaskMode:        req.TaskMode,
 		InterceptRules:  interceptRules,
 		CreatedByUserID: createdBy,
 		LLMRotate:       req.LLMRotate,
@@ -2461,6 +2525,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	if req.TaskMode == db.TaskModeCoverage {
+		if as := s.m.Assets(); as != nil {
+			if taskNum, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+				_, _ = as.SeedCoverageFrontier(taskNum)
+			}
+		}
+	}
 	// Task credentials (#3): rows land after the task row commits; a bad entry
 	// fails the whole request so the UI never shows a half-configured task.
 	if len(req.Credentials) > 0 {
@@ -2636,6 +2707,9 @@ func (s *Server) llmHost() string {
 }
 
 func (s *Server) seed(t *Task, text string) {
+	if t.TaskMode == db.TaskModeTriage {
+		return
+	}
 	scheme, host, port, ok := parseTarget(text)
 	if !ok {
 		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
@@ -2684,7 +2758,10 @@ func (s *Server) seed(t *Task, text string) {
 // origin fact (RelDerivedFrom) so it still traces back to a fact node. Best-effort —
 // a failure just falls back to the normal planner-driven flow.
 func (s *Server) seedFirstIntent(t *Task) {
-	summary := fmt.Sprintf("Complete the task goal: %s (task: %s)", t.Goal, t.Description)
+	if t.TaskMode == db.TaskModeTriage {
+		return
+	}
+	summary := fmt.Sprintf("Start by inventorying the task's attack surface: identify the target hosts, live services/ports and reachable entry points, then record the observed assets and facts (reference goal: %s; task: %s)", t.Goal, t.Description)
 	id, err := t.Store.AddIntent(map[string]any{"summary": summary}, 8, nil, "seed")
 	if err != nil {
 		log.Printf("[seed] task %s: failed to issue seed intent: %v", t.ID, err)
@@ -2874,6 +2951,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	_, _ = as.SeedCoverageFrontier(taskID)
 	if err := s.refreshTaskExecutionScope(
 		r.Context(), taskID, s.approver(r), "task scope added: "+body.Reason,
 	); err != nil {
@@ -2935,6 +3013,7 @@ func (s *Server) taskScopeAddBatch(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, ts)
 	}
 	if len(rows) > 0 {
+		_, _ = as.SeedCoverageFrontier(taskID)
 		if err := s.refreshTaskExecutionScope(
 			r.Context(), taskID, s.approver(r), "task scope batch added: "+body.Reason,
 		); err != nil {
@@ -3009,6 +3088,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 			for _, f := range fs {
 				out = append(out, findingFromDB(f, assets))
 			}
+			s.attachFindingCaseIDs(out)
 			writeJSON(w, 200, out)
 			return
 		}
@@ -3024,6 +3104,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		for _, f := range fs {
 			out = append(out, findingFromDB(f, assets))
 		}
+		s.attachFindingCaseIDs(out)
 		writeJSON(w, 200, map[string]any{"items": out, "total": total, "page": page, "page_size": limit})
 		return
 	}
@@ -3082,6 +3163,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 			s.resolveAssetIDs(sourceAssetIDs),
 		)...)
 	}
+	s.attachFindingCaseIDs(out)
 	writeJSON(w, 200, out)
 }
 
@@ -3173,6 +3255,7 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 		dto.SourceTaskID = sourceTaskID
 		dto.Inherited = inherited
 	}
+	s.attachFindingCaseID(&dto)
 	writeJSON(w, 200, dto)
 }
 
@@ -3271,6 +3354,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, findingFromDB(f, assets))
 		}
+		s.attachFindingCaseIDs(out)
 		setDownload("application/json; charset=utf-8", "findings-"+stamp+".json")
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
@@ -3443,7 +3527,9 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	writeJSON(w, 200, findingFromDB(f, s.resolveAssetIDs(f.AssetIDs)))
+	dto := findingFromDB(f, s.resolveAssetIDs(f.AssetIDs))
+	s.attachFindingCaseID(&dto)
+	writeJSON(w, 200, dto)
 }
 
 // maxBulkFindingStatus caps one bulk status request. The UI acts on a page at a
@@ -5115,48 +5201,103 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	_, backend, storedBraveKey, storedTavilyKey, storedKeenableKey, storedProxy := s.m.WebSearch()
-	if strings.TrimSpace(req.Backend) != "" {
-		backend = req.Backend
+	_, storedBackend, storedBraveKey, storedTavilyKey, storedKeenableKey, storedProxy := s.m.WebSearch()
+	reqBackend := strings.TrimSpace(req.Backend)
+	backend := reqBackend
+	if backend == "" {
+		backend = storedBackend
 	}
 	// Proxy is taken from the form as-is (empty = direct), so testing reflects exactly
 	// what's shown — including an intentional "clear proxy to test direct" before saving.
 	// The masked placeholder the form shows for a saved proxy means the saved one.
-	proxy := strings.TrimSpace(req.Proxy)
+	rawProxy := strings.TrimSpace(req.Proxy)
+	proxy := rawProxy
 	if isMaskedSecret(proxy) {
 		proxy = storedProxy
 	}
-	// API keys are secrets the form omits when already saved, so fall back to stored.
-	braveKey := storedBraveKey
-	if strings.TrimSpace(req.BraveKey) != "" {
-		braveKey = req.BraveKey
+	// Saved credentials follow only their saved backend and proxy. Testing a
+	// different backend or routing through a different proxy must supply the key
+	// explicitly, so the test button cannot be used to mail a stored key elsewhere.
+	storedRoute := (reqBackend == "" || strings.EqualFold(reqBackend, storedBackend)) &&
+		strings.TrimSpace(proxy) == strings.TrimSpace(storedProxy)
+	withheld := false
+	resolveKey := func(reqKey, storedKey, keyBackend string) string {
+		if k := strings.TrimSpace(reqKey); k != "" {
+			return k
+		}
+		if backend != keyBackend || strings.TrimSpace(storedKey) == "" {
+			return ""
+		}
+		if storedRoute {
+			return storedKey
+		}
+		withheld = true
+		return ""
 	}
-	tavilyKey := storedTavilyKey
-	if strings.TrimSpace(req.TavilyKey) != "" {
-		tavilyKey = req.TavilyKey
-	}
-	keenableKey := storedKeenableKey
-	if strings.TrimSpace(req.KeenableKey) != "" {
-		keenableKey = req.KeenableKey
-	}
+	braveKey := resolveKey(req.BraveKey, storedBraveKey, "brave-free")
+	tavilyKey := resolveKey(req.TavilyKey, storedTavilyKey, "tavily")
+	keenableKey := resolveKey(req.KeenableKey, storedKeenableKey, "keenable")
 	cfg := actool.WebSearchConfig{Backend: backend, BraveAPIKey: braveKey, TavilyAPIKey: tavilyKey, KeenableAPIKey: keenableKey, KeenableTitle: agent.KeenableSearchTitle, Proxy: proxy}
 	// Hard cap so a slow/blocked proxy can't hang the request.
 	wall := 30 * time.Second
-	// deepseek's credentials are not in the form; they come from the currently active LLM profile. Each search also runs one
-	// model inference, so the generic 30s cap is tight — relaxed just for it. We don't pre-judge whether the profile works: this test
-	// exists precisely for the user to confirm, and a real failure's error below says more than any pre-check.
 	probeQuery := "test"
+	guard := newModelURLGuard(s)
+	usesStoredCredential := withheld
+	envProxy := strings.TrimSpace(os.Getenv("HTTP_PROXY")) != "" || strings.TrimSpace(os.Getenv("HTTPS_PROXY")) != "" ||
+		strings.TrimSpace(os.Getenv("http_proxy")) != "" || strings.TrimSpace(os.Getenv("https_proxy")) != "" ||
+		strings.TrimSpace(os.Getenv("ALL_PROXY")) != "" || strings.TrimSpace(os.Getenv("all_proxy")) != ""
 	if strings.TrimSpace(backend) == deepSeekWebSearchBackend {
-		cfg.DeepSeekBaseURL, cfg.DeepSeekAPIKey, cfg.DeepSeekModel = s.m.deepSeekSearchCreds()
+		// DeepSeek has no search key of its own: it borrows the active LLM
+		// profile, and that stored credential follows the profile's endpoint and
+		// proxy only.
+		p, err := s.m.pg.ActiveProfile()
+		if err != nil || p == nil || strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(p.APIKey) == "" {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "DeepSeek search needs an active LLM profile with a base URL and API key", "backend": backend})
+			return
+		}
+		profProxy := strings.TrimSpace(p.Proxy)
+		if rawProxy != "" && !isMaskedSecret(rawProxy) && rawProxy != profProxy {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "DeepSeek search credentials follow the active LLM profile's endpoint and proxy; clear the proxy override or update the profile", "backend": backend})
+			return
+		}
+		cfg.DeepSeekBaseURL, cfg.DeepSeekAPIKey, cfg.DeepSeekModel = p.BaseURL, p.APIKey, p.Model
+		proxy = profProxy
+		cfg.Proxy = proxy
+		usesStoredCredential = true
+		u, uerr := url.Parse(strings.TrimSpace(p.BaseURL))
+		if uerr != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !strings.EqualFold(u.Scheme, "https") {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "the active profile's endpoint is not an allowed DeepSeek API endpoint", "backend": backend})
+			return
+		}
+		if _, gerr := guard.validateURL(r.Context(), p.BaseURL, "endpoint"); gerr != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "the active profile's endpoint is not an allowed DeepSeek API endpoint", "backend": backend})
+			return
+		}
 		wall = 120 * time.Second
 		// The search term is decided by the model on DeepSeek's side; "test" is too vague and would make it skip the search and answer directly.
 		probeQuery = "DeepSeek company official website"
+	}
+	// Validate the explicit proxy through the same SSRF guard as testLLM; never
+	// let the probe silently dial loopback/private addresses as a proxy.
+	if proxy != "" {
+		if _, err := guard.validateURL(r.Context(), proxy, "proxy"); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "web search proxy is not allowed", "backend": backend})
+			return
+		}
+	}
+	if usesStoredCredential && proxy == "" && envProxy {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "an environment proxy would reroute the stored credential; configure an explicit proxy", "backend": backend})
+		return
+	}
+	if withheld && braveKey == "" && tavilyKey == "" && keenableKey == "" {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "no API key provided: the saved key is only sent through its saved backend and proxy; enter the key to test a different backend or proxy", "backend": backend})
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
 	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "search probe failed (backend, credentials or network policy)", "backend": backend})
 		return
 	}
 	if len(results) == 0 {

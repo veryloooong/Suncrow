@@ -104,7 +104,7 @@ type CoverageLedger struct {
 	Completeness    *CoverageCompleteness `json:"completeness"`
 }
 
-func normRiskArea(s string) string { return strings.ToLower(NormalizeCoverageField(s)) }
+func normRiskArea(s string) string { return NormalizeRiskArea(s) }
 
 // NormalizeCoverageField folds an agent-reported ledger field to one line: every
 // control character (C0, DEL, C1) and the Unicode line/paragraph separators become
@@ -181,6 +181,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, args...); err != nil {
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 ON CONFLICT (task_id, surface, risk_area) DO UPDATE SET outcome=EXCLUDED.outcome, evidence=EXCLUDED.evidence,
   reason=EXCLUDED.reason, worker=EXCLUDED.worker, intent_id=EXCLUDED.intent_id, updated_at=now()`, args...); err != nil {
+		return err
+	}
+	if err := syncCoverageFrontierTx(tx, taskID, e); err != nil {
 		return err
 	}
 	return tx.Commit()

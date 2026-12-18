@@ -17,9 +17,9 @@ import {
   KeyRoundIcon,
   Loader2Icon,
   PencilIcon,
-  PlusIcon,
   PlayIcon,
   PlugZapIcon,
+  PlusIcon,
   RefreshCwIcon,
   SaveIcon,
   SearchIcon,
@@ -61,8 +61,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type {
-  AssetSourceConfig,
   AssetSourceAccount,
+  AssetSourceConfig,
   AssetSourceDiffItem,
   AssetSourceImportResult,
   AssetSourceQuery,
@@ -1566,7 +1566,9 @@ function FofaAccountsCard({ configured, onChanged }: { configured: boolean; onCh
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <p className="truncate font-medium text-sm">{account.label || account.email || `#${account.id}`}</p>
+                      <p className="truncate font-medium text-sm">
+                        {account.label || account.email || `#${account.id}`}
+                      </p>
                       {account.enabled ? (
                         <Badge variant="secondary">{t("Enabled")}</Badge>
                       ) : (
@@ -1610,22 +1612,18 @@ function FofaAccountsCard({ configured, onChanged }: { configured: boolean; onCh
                   </div>
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-                  <span>
-                    {t("Priority {priority}", { priority: account.priority })}
-                  </span>
+                  <span>{t("Priority {priority}", { priority: account.priority })}</span>
                   <span>
                     {t("This month: {used} queries", { used: account.month_queries })}
-                    {account.monthly_query_budget > 0
-                      ? ` / ${account.monthly_query_budget}`
-                      : ` / ${t("unlimited")}`}
+                    {account.monthly_query_budget > 0 ? ` / ${account.monthly_query_budget}` : ` / ${t("unlimited")}`}
                   </span>
                   <span>
                     {t("FOFA points: {used}", { used: formatNumber(account.month_fpoints) })}
-                    {account.monthly_fpoint_budget > 0
-                      ? ` / ${formatNumber(account.monthly_fpoint_budget)}`
-                      : ""}
+                    {account.monthly_fpoint_budget > 0 ? ` / ${formatNumber(account.monthly_fpoint_budget)}` : ""}
                   </span>
-                  {account.last_used_at && <span>{t("Last used {time}", { time: formatTime(account.last_used_at) })}</span>}
+                  {account.last_used_at && (
+                    <span>{t("Last used {time}", { time: formatTime(account.last_used_at) })}</span>
+                  )}
                 </div>
                 {account.last_error && <p className="mt-1 text-amber-600 text-[11px]">{account.last_error}</p>}
               </div>
@@ -1645,14 +1643,25 @@ function FofaAccountsCard({ configured, onChanged }: { configured: boolean; onCh
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label>{t("Label")}</Label>
-              <Input value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder={t("Primary account")} />
+              <Input
+                value={form.label}
+                onChange={(e) => setForm({ ...form, label: e.target.value })}
+                placeholder={t("Primary account")}
+              />
             </div>
             <div className="space-y-1.5">
               <Label>{t("Email (optional)")}</Label>
-              <Input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="ops@example.com" />
+              <Input
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                placeholder="ops@example.com"
+              />
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label>{t("API key")}{editing ? ` (${t("leave empty to keep current")})` : ""}</Label>
+              <Label>
+                {t("API key")}
+                {editing ? ` (${t("leave empty to keep current")})` : ""}
+              </Label>
               <Input
                 type="password"
                 value={form.api_key}
@@ -1711,7 +1720,9 @@ function FofaAccountsCard({ configured, onChanged }: { configured: boolean; onCh
           <AlertDialogHeader>
             <AlertDialogTitle>{t("Delete this FOFA account?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {t("The account and its local monthly usage record are removed. Existing runs and imported assets are kept.")}
+              {t(
+                "The account and its local monthly usage record are removed. Existing runs and imported assets are kept.",
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1740,7 +1751,7 @@ const REFRESH_INTERVALS = [
   { value: 720, label: "12 hours" },
   { value: 1440, label: "24 hours" },
   { value: 10080, label: "7 days" },
-];
+] as const;
 
 function FofaRefreshPlansCard({
   companyId,
@@ -2089,7 +2100,9 @@ function FofaRefreshPlansCard({
           <DialogHeader>
             <DialogTitle>{editing ? t("Edit refresh plan") : t("New refresh plan")}</DialogTitle>
             <DialogDescription>
-              {t("Scheduled refresh uses the account pool and short-lived cache. Query pages are charged only when the cache misses.")}
+              {t(
+                "Scheduled refresh uses the account pool and short-lived cache. Query pages are charged only when the cache misses.",
+              )}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
@@ -2233,7 +2246,9 @@ function FofaRefreshPlansCard({
             <div className="space-y-4">
               {diff.baseline ? (
                 <div className="rounded-md border border-dashed px-3 py-3 text-muted-foreground text-xs">
-                  {t("This is the baseline run. Added, removed and changed rows are compared from the next successful run onward.")}
+                  {t(
+                    "This is the baseline run. Added, removed and changed rows are compared from the next successful run onward.",
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-3 gap-2">
@@ -2263,12 +2278,7 @@ function FofaRefreshPlansCard({
                     {t("Samples show at most 100 rows per section; the counts above are exact.")}
                   </p>
                   <div className="max-h-[55vh] space-y-3 overflow-y-auto pr-1">
-                    <FofaDiffSection
-                      title={t("Added")}
-                      items={diff.added}
-                      empty={t("No new rows.")}
-                      tone="emerald"
-                    />
+                    <FofaDiffSection title={t("Added")} items={diff.added} empty={t("No new rows.")} tone="emerald" />
                     <FofaDiffSection
                       title={t("Removed")}
                       items={diff.removed}
@@ -2337,12 +2347,7 @@ function FofaDiffSection({
   tone: "emerald" | "rose" | "amber";
   showChanges?: boolean;
 }) {
-  const toneClass =
-    tone === "emerald"
-      ? "text-emerald-600"
-      : tone === "rose"
-        ? "text-rose-600"
-        : "text-amber-600";
+  const toneClass = tone === "emerald" ? "text-emerald-600" : tone === "rose" ? "text-rose-600" : "text-amber-600";
   return (
     <section className="overflow-hidden rounded-md border">
       <div className="flex items-center justify-between gap-2 border-b bg-muted/30 px-3 py-1.5">

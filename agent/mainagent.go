@@ -116,11 +116,18 @@ func mainAgentSystem(goal, dataDir, _ string) string {
 func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.AssetStore, ts *db.ExplorationStore, goal, message string, hooks harness.HookRunner, emit func(db.Activity), notify, resume func(), notifyGoal func([]string), notifyHint func(string, []string)) (string, error) {
 	tsx := NewToolSet(ts, "human")
 	tsx.SetFindingRecorder(m.findingRecorder)
+	if c, ok := m.findingRecorder.(TrafficCaptureChecker); ok {
+		tsx.SetTrafficProofChecker(c.TrafficExists)
+	}
+	if c, ok := m.findingRecorder.(TaskTrafficCaptureChecker); ok {
+		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
+	}
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}
 	tsx.SetTaskID(taskID)
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
+	tsx.SetTaskMode(resolveTaskMode(as, taskID))
 	tsx.SetNotify(notify)         // generic wake-up (write ops without a dedicated callback go through it, debounced)
 	tsx.SetResumeTask(resume)     // set_goals adds a goal → pull a completed/paused task back to running
 	tsx.SetNotifyGoal(notifyGoal) // set_goals adds a goal → record a "human added a goal: …" trigger for the planner
@@ -129,7 +136,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// Orchestration domain tools only (no SDK DefaultTools, no WebFetch).
 	// When the asset coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
 	base := tsx.DropCoverageTools(tsx.MainAgentTools())
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), TaskMode: tsx.TaskMode()})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
 	// the main run directory <workDir>/tasks/<taskID>/main, created up front.

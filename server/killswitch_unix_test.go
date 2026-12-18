@@ -170,7 +170,7 @@ func TestKillSwitchDirectBashProcessTree(t *testing.T) {
 
 // TestEnginePauseKillSwitchKillsProcessTrees exercises the full Engine.Pause
 // kill-switch path (with PostgreSQL) during sh -c 'sleep 300' and during a
-// local curl | bash fixture, asserting every process in the tree dies in <= 5s.
+// downloaded shell script fixture, asserting every process in the tree dies in <= 5s.
 func TestEnginePauseKillSwitchKillsProcessTrees(t *testing.T) {
 	skipWithoutDSN(t)
 	if _, err := exec.LookPath("curl"); err != nil {
@@ -188,14 +188,15 @@ func TestEnginePauseKillSwitchKillsProcessTrees(t *testing.T) {
 			},
 		},
 		{
-			name: "curl_pipe_bash",
+			name: "curl_download_bash",
 			buildCmd: func(t *testing.T, pidFile string) string {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "text/plain")
 					fmt.Fprintf(w, "echo $$ >> %q\nsleep 300 &\necho $! >> %q\nwait\n", pidFile, pidFile)
 				}))
 				t.Cleanup(srv.Close)
-				return fmt.Sprintf(`curl -fsSL %q | bash`, srv.URL)
+				scriptFile := filepath.Join(filepath.Dir(pidFile), "killswitch-fixture.sh")
+				return fmt.Sprintf(`curl -fsSL -o %q %q && bash %q`, scriptFile, srv.URL, scriptFile)
 			},
 		},
 	}

@@ -91,6 +91,24 @@ func withEmbedded(t *testing.T, extra fstest.MapFS) fstest.MapFS {
 	return out
 }
 
+// migrationsThrough returns the embedded migration files up to maxVersion. It
+// lets compatibility tests stage a database at an older schema without
+// weakening applyMigrations' append-only ordering guard.
+func migrationsThrough(t *testing.T, maxVersion int) fstest.MapFS {
+	t.Helper()
+	all, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fstest.MapFS{}
+	for _, m := range all {
+		if m.version <= maxVersion {
+			out[m.name] = &fstest.MapFile{Data: []byte(m.sql)}
+		}
+	}
+	return out
+}
+
 type appliedMigration struct {
 	version        int
 	name, checksum string
@@ -148,8 +166,8 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	return applied
 }
 
-// The embedded migrations are numbered 1..N with no gap. Open applies them in
-// version order, so a missing number is a migration left out of the tree.
+// The embedded migrations are increasing and have no unexplained gaps. A
+// deliberately withdrawn version may be omitted, but it is never reused.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
@@ -162,10 +180,18 @@ func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	for i, m := range ms {
 		versions[i] = m.version
 	}
-	for i, m := range ms {
-		if m.version != i+1 {
-			t.Fatalf("embedded migration versions %v are not contiguous: %s is at position %d, want version %d", versions, m.name, i+1, i+1)
+	byVersion := make(map[int]bool, len(ms))
+	for _, m := range ms {
+		byVersion[m.version] = true
+	}
+	for version := 1; version <= ms[len(ms)-1].version; version++ {
+		if byVersion[version] {
+			continue
 		}
+		if _, reserved := reservedMigrationVersions[version]; reserved {
+			continue
+		}
+		t.Fatalf("embedded migration versions %v have an unexplained gap at %04d", versions, version)
 	}
 }
 

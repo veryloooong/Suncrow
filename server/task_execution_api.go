@@ -511,7 +511,7 @@ func (s *Server) taskExecutionVerify(w http.ResponseWriter, r *http.Request) {
 		case fsClient == nil:
 			out.Checks = append(out.Checks, taskVerifyCheck{
 				Name: "taskfs", OK: true, Skipped: true,
-				Detail: "panel-local task; TaskFS is the panel workspace",
+				Detail:     "panel-local task; TaskFS is the panel workspace",
 				DurationMS: time.Since(started).Milliseconds(),
 			})
 		default:

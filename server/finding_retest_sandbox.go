@@ -47,6 +47,10 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
 		}
+		info.ResolveDeny = func() ([]string, []string) {
+			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
+			return fresh.DenyDomains, fresh.DenyCIDRs
+		}
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)
 	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)

@@ -295,7 +295,7 @@ func runEnroll(args []string) error {
 		WorkerRunner: func(ctx context.Context) (http.Handler, error) {
 			return linkWorkerRunner(ctx, *dataDir)
 		},
-		Pivot:           pivotOpts,
+		Pivot: pivotOpts,
 	})
 }
 
@@ -328,7 +328,7 @@ func runLink(args []string) error {
 		WorkerRunner: func(ctx context.Context) (http.Handler, error) {
 			return linkWorkerRunner(ctx, *dataDir)
 		},
-		Pivot:           pivotOpts,
+		Pivot: pivotOpts,
 	})
 }
 

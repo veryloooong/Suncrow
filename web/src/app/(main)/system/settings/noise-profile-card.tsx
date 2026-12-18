@@ -6,7 +6,7 @@ import { GaugeIcon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -14,6 +14,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { NoiseProfileName, NoiseStatus } from "@/lib/types";
+
+import { SettingsCardDescription } from "./settings-card-description";
 
 // Mirrors egress.Profiles in egress/egress.go; the jitter of one send is
 // min(Jitter/RPS, 250 ms).
@@ -101,17 +103,17 @@ export function NoiseProfileCard() {
   const filteredHosts = hostNeedle ? hosts.filter((host) => host.host.toLowerCase().includes(hostNeedle)) : hosts;
   const visibleHosts = showAllHosts ? filteredHosts : filteredHosts.slice(0, 8);
   return (
-    <Card className="mb-4 break-inside-avoid md:mb-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <GaugeIcon className="size-4" />
           {t("Target noise")}
         </CardTitle>
-        <CardDescription>
+        <SettingsCardDescription collapsible>
           {t(
             "Paces the requests Suncrow itself sends to targets (WebFetch, http custom tools, the enrich probe) and sets the low-and-slow guidance in agent prompts. With traffic capture on, Bash commands that use the proxy (curl, wget, python-requests…) are paced too, by rate and jitter only: the in-flight, cache and retry limits apply to Suncrow's own requests. Raw scanners such as nmap, and commands that bypass the proxy, are not paced; this is best effort, not a security boundary. This setting takes precedence over SUNCROW_NOISE_PROFILE and applies to the next request.",
           )}
-        </CardDescription>
+        </SettingsCardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="flex items-center justify-between gap-4">

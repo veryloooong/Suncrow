@@ -9,8 +9,8 @@ import {
   normalizeCompanyScopeValue,
 } from "../company-scope";
 import type {
-  AdminUserSummary,
   Activity,
+  AdminUserSummary,
   ArchiveBatchItem,
   Asset,
   AssetCompletion,
@@ -30,8 +30,8 @@ import type {
   FindingTraffic,
   FindingTrafficBinding,
   IntentAsset,
-  ScopeRow,
   ScanNodeCommand,
+  ScopeRow,
   Task,
   TaskArchive,
   TaskAssetMutation,
@@ -872,13 +872,7 @@ function mockAssetProvenance(asset: Asset): AssetProvenance[] {
     confidence,
   });
   const items = [
-    item(
-      asset.id * 10 + 1,
-      asset.source_kind,
-      asset.source_ref ?? "",
-      engineFor(asset.source_kind),
-      "observed",
-    ),
+    item(asset.id * 10 + 1, asset.source_kind, asset.source_ref ?? "", engineFor(asset.source_kind), "observed"),
   ];
   if (asset.source_count > 1) {
     items.push(
@@ -896,22 +890,20 @@ function mockAssetProvenance(asset: Asset): AssetProvenance[] {
 
 function mockAssetMatchesDSL(asset: Asset, dsl: string): boolean {
   const haystack = JSON.stringify(asset).toLowerCase();
-  return dsl
-    .split(/\s+AND\s+/i)
-    .every((group) =>
-      group
-        .trim()
-        .replace(/^\(([\s\S]*)\)$/, "$1")
-        .split(/\s+OR\s+/i)
-        .some((part) => {
-          const query = part
-            .replaceAll(/[()"]/g, " ")
-            .replaceAll(/\b[a-z_][a-z0-9_]*(?:==|!=|>=|<=|=|>|<)/gi, " ")
-            .trim()
-            .toLowerCase();
-          return !query || query.split(/\s+/).every((term) => haystack.includes(term));
-        }),
-    );
+  return dsl.split(/\s+AND\s+/i).every((group) =>
+    group
+      .trim()
+      .replace(/^\(([\s\S]*)\)$/, "$1")
+      .split(/\s+OR\s+/i)
+      .some((part) => {
+        const query = part
+          .replaceAll(/[()"]/g, " ")
+          .replaceAll(/\b[a-z_][a-z0-9_]*(?:==|!=|>=|<=|=|>|<)/gi, " ")
+          .trim()
+          .toLowerCase();
+        return !query || query.split(/\s+/).every((term) => haystack.includes(term));
+      }),
+  );
 }
 
 // mockFilterFindings applies the findings page's common filters (severity/status/type/task/keyword); asset
@@ -1727,9 +1719,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         (!action || event.action.toLowerCase().includes(action)) &&
         (!actor || event.actor_id.toLowerCase().includes(actor)) &&
         (!target || event.target.toLowerCase().includes(target)) &&
-        (!query ||
-          event.actor_id.toLowerCase().includes(query) ||
-          event.target.toLowerCase().includes(query))
+        (!query || event.actor_id.toLowerCase().includes(query) || event.target.toLowerCase().includes(query))
       ) {
         return false;
       }
@@ -3000,6 +2990,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const httpRows = rows.filter((asset) => asset.type === "app" || asset.type === "service");
     const apps = rows.filter((asset) => asset.type === "app");
     const appStatus = (predicate: (asset: Asset) => boolean) => apps.filter(predicate).length;
+    const httpDetailRows = rows.filter(
+      (asset) =>
+        (asset.type === "app" || asset.type === "service" || asset.type === "endpoint") &&
+        /^https?:\/\//i.test(asset.url ?? ""),
+    );
+    const dnsRows = rows.filter(
+      (asset) => Boolean(asset.domain || asset.root_domain) || /^https?:\/\//i.test(asset.url ?? ""),
+    );
+    const serviceRows = rows.filter(
+      (asset) => asset.type === "ip" || asset.type === "service" || asset.type === "endpoint",
+    );
+    const identityRows = rows.filter(
+      (asset) => asset.type === "ip" || asset.type === "root_domain" || asset.type === "subdomain",
+    );
+    const relationshipRows = rows.filter((asset) => Boolean(asset.domain || asset.url));
     return {
       http_total: httpRows.length,
       status_covered: appStatus((asset) => asset.status_code != null),
@@ -3015,6 +3020,24 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       screenshot_artifacts: appStatus((asset) => Boolean(asset.page_title)),
       screenshot_zero_bytes: 0,
       screenshot_bytes: appStatus((asset) => Boolean(asset.page_title)) * 184_320,
+      structured_total: rows.length,
+      structured_covered: rows.filter(
+        (asset) => asset.status_code != null || Boolean(asset.domain || asset.ip || asset.page_title),
+      ).length,
+      http_detail_total: httpDetailRows.length,
+      http_detail_covered: httpDetailRows.filter((asset) => asset.status_code != null || Boolean(asset.page_title))
+        .length,
+      dns_total: dnsRows.length,
+      dns_covered: dnsRows.filter((asset) => Boolean(asset.ip || asset.record_type || asset.record_value)).length,
+      certificate_total: httpDetailRows.length,
+      certificate_covered: Math.round(httpDetailRows.length * 0.6),
+      service_total: serviceRows.length,
+      service_covered: serviceRows.filter((asset) => asset.type === "service" || (asset.open_ports?.length ?? 0) > 0)
+        .length,
+      identity_total: identityRows.length,
+      identity_covered: identityRows.filter((asset) => Boolean(asset.ip || asset.domain)).length,
+      relationship_total: relationshipRows.length,
+      relationship_covered: Math.round(relationshipRows.length * 0.55),
     } satisfies AssetHealth;
   }
   if (path === "/assets/families" && m === "GET") {
@@ -3041,7 +3064,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const assets = mockAssetFamilyGroups(companyID, unassignedOnly).get(root) ?? [];
     if (assets.length === 0) throw new Error("asset family not found");
     const summary = mockAssetFamilySummary(root, assets);
-    const sources = new Map<string, { source_kind: Asset["source_kind"]; asset_count: number; observation_count: number }>();
+    const sources = new Map<
+      string,
+      { source_kind: Asset["source_kind"]; asset_count: number; observation_count: number }
+    >();
     for (const asset of assets) {
       const source = sources.get(asset.source_kind) ?? {
         source_kind: asset.source_kind,

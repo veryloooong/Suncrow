@@ -336,7 +336,7 @@ func (s *Server) appStoreSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var apps []appstore.App
 	var total int
-	if platform == "ios" && (strings.TrimSpace(base) == "" || strings.TrimRight(strings.TrimSpace(base), "/") == appstore.DefaultBaseURL) {
+	if platform == "ios" {
 		apps, total, err = (appstore.Client{
 			BaseURL:     base,
 			MinInterval: 500 * time.Millisecond,

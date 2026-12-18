@@ -1,9 +1,16 @@
 "use client";
 
-import { useAuth } from "@/providers/auth-provider";
 import type { CurrentUser } from "@/lib/auth";
+import { useAuth } from "@/providers/auth-provider";
 
-const FALLBACK: CurrentUser = { id: "1", name: "Suncrow", username: "Suncrow", email: "", avatar: "", role: "operator" };
+const FALLBACK: CurrentUser = {
+  id: "1",
+  name: "Suncrow",
+  username: "Suncrow",
+  email: "",
+  avatar: "",
+  role: "operator",
+};
 
 export function useCurrentUser(): CurrentUser {
   const { user } = useAuth();

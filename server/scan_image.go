@@ -51,12 +51,12 @@ func screenshotLooksBlank(img image.Image) (bool, string) {
 	total := 0
 	var sum, sumSq float64
 	for gy := 0; gy < grid; gy++ {
-		y := b.Min.Y + (gy*h + h/2)/grid
+		y := b.Min.Y + (gy*h+h/2)/grid
 		if y >= b.Max.Y {
 			y = b.Max.Y - 1
 		}
 		for gx := 0; gx < grid; gx++ {
-			x := b.Min.X + (gx*w + w/2)/grid
+			x := b.Min.X + (gx*w+w/2)/grid
 			if x >= b.Max.X {
 				x = b.Max.X - 1
 			}

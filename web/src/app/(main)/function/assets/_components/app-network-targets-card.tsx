@@ -21,21 +21,15 @@ type AppNetworkTarget = {
   source_ref?: string;
 };
 
-const TARGET_TYPES: AppNetworkTarget["target_type"][] = [
-  "root_domain",
-  "subdomain",
-  "ip",
-  "cidr",
-  "url",
-];
+const TARGET_TYPES: AppNetworkTarget["target_type"][] = ["root_domain", "subdomain", "ip", "cidr", "url"];
 
-const TYPE_LABEL: Record<AppNetworkTarget["target_type"], string> = {
+const TYPE_LABEL = {
   root_domain: "Root domain",
   subdomain: "Subdomain",
   ip: "IP",
   cidr: "CIDR",
   url: "URL",
-};
+} as const satisfies Record<AppNetworkTarget["target_type"], string>;
 
 export function AppNetworkTargetsCard({ appId }: { appId: number }) {
   const [targets, setTargets] = React.useState<AppNetworkTarget[]>([]);

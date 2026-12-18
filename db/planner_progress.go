@@ -193,6 +193,10 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			Outcome       string          `json:"outcome"`
 			Revisit       string          `json:"revisit_condition"`
 			Evidence      string          `json:"evidence"`
+			Summary       string          `json:"summary"`
+			Detail        string          `json:"detail"`
+			Source        string          `json:"source"`
+			Provenance    string          `json:"provenance"`
 		}
 		if err = json.Unmarshal(raw, &p); err != nil {
 			return time.Time{}, fmt.Errorf("invalid prerequisite metadata for %d", id)
@@ -215,6 +219,25 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 				next = d
 			}
 		case kind == KindFact && state == "confirmed" && p.Outcome == "blocked" && strings.TrimSpace(p.Revisit) != "" && strings.TrimSpace(p.Evidence) != "":
+			// A blocked fact may only justify waiting when it is a verified,
+			// non-target-supplied observation. Target responses can be planted;
+			// an unverified or inference fact has no recorded activity behind it.
+			source := strings.TrimSpace(p.Source)
+			prov := strings.TrimSpace(p.Provenance)
+			switch {
+			case source == "target_response":
+				return time.Time{}, fmt.Errorf("blocked fact %d comes from target_response and cannot justify waiting", id)
+			case source == "tool_output" && prov == "recorded_activity":
+			case source == "operator_input" && prov == "operator_input":
+			default:
+				return time.Time{}, fmt.Errorf("blocked fact %d lacks verified provenance (source=%q provenance=%q) and cannot justify waiting", id, source, prov)
+			}
+			// A target page can print text shaped like Suncrow's own control
+			// banners. Such a "blocked" fact is target content, not a platform
+			// refusal, and must never stop planning as a prerequisite.
+			if ContainsPlatformVoice(p.Summary) || ContainsPlatformVoice(p.Detail) || ContainsPlatformVoice(p.Evidence) || ContainsPlatformVoice(p.Revisit) {
+				return time.Time{}, fmt.Errorf("blocked fact %d contains platform-voice text that a target can plant and cannot justify waiting", id)
+			}
 		default:
 			return time.Time{}, fmt.Errorf("node %d is not a scheduled, paused, or evidenced blocked prerequisite", id)
 		}

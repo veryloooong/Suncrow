@@ -172,6 +172,10 @@ func (s *Server) createAccessSessionAction(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	if strings.TrimSpace(r.Header.Get("Idempotency-Key")) == "" {
+		writeErr(w, http.StatusBadRequest, postex.ErrIdempotencyRequired.Error())
+		return
+	}
 	svc, disp, err := s.accessPlane()
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())

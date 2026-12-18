@@ -254,7 +254,11 @@ func TestUsersMigrationBackfillsExistingRolesAsAdmin(t *testing.T) {
 // PR2 copies the latest settings hash at cutover time, removes the old keys,
 // and leaves the break-glass account as an enabled admin.
 func TestAuthUsersCutoverMigration(t *testing.T) {
-	dsn, d := openScratch(t, "auth_cutover")
+	dsn := scratchDSN(t, "auth_cutover")
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 48))
+	if err != nil {
+		t.Fatalf("Open through migration 0048: %v", err)
+	}
 	const hash = "$2a$10$abcdefghijklmnopqrstuuJ0123456789abcdefghijklmnopqrstu"
 	if err := d.SetSetting("auth.password_hash", hash); err != nil {
 		t.Fatal(err)
@@ -265,12 +269,9 @@ func TestAuthUsersCutoverMigration(t *testing.T) {
 	if _, err := d.Exec(`UPDATE users SET password_hash=NULL, password_changed_at=NULL WHERE lower(username)='suncrow'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version=49`); err != nil {
-		t.Fatal(err)
-	}
 	d.Close()
 
-	d, err := Open(dsn)
+	d, err = openWithMigrations(dsn, migrationsThrough(t, 49))
 	if err != nil {
 		t.Fatalf("re-Open with migration 0049: %v", err)
 	}

@@ -35,8 +35,7 @@ export class ForbiddenError extends ApiError {
 async function errorDetails(r: Response, fallback: string): Promise<{ message: string; code?: string }> {
   try {
     const payload = (await r.json()) as { error?: unknown; code?: unknown };
-    const message =
-      typeof payload.error === "string" && payload.error.trim() ? payload.error.trim() : fallback;
+    const message = typeof payload.error === "string" && payload.error.trim() ? payload.error.trim() : fallback;
     const code = typeof payload.code === "string" && payload.code.trim() ? payload.code.trim() : undefined;
     return { message, code };
   } catch {

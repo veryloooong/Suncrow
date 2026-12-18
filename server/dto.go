@@ -68,6 +68,7 @@ type TaskDTO struct {
 	ArchiveBlockedBy          string             `json:"archive_blocked_by_task_id,omitempty"`
 	CompanyIDs                []int64            `json:"company_ids"`
 	CoverageEnabled           bool               `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
+	TaskMode                  string             `json:"task_mode"`        // goal (default) | coverage | triage
 	PlanQuietMode             bool               `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
 	TargetGate                bool               `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
 	BudgetTokens              int64              `json:"budget_tokens"`    // per-task override: 0=inherit, -1=unlimited, >0=cap
@@ -226,6 +227,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		SourceTaskIDs:             sourceIDs,
 		CompanyIDs:                lifecycle.CompanyIDs,
 		CoverageEnabled:           t.CoverageEnabled,
+		TaskMode:                  taskModeOrDefault(t.TaskMode),
 		PlanQuietMode:             t.PlanQuietMode,
 		TargetGate:                t.targetGate.Load(),
 		BudgetTokens:              t.BudgetTokens,
@@ -412,18 +414,19 @@ type FindingDTO struct {
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
 
-	ID          string `json:"id"`
-	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
-	VulnClass   string `json:"vulnclass"`
-	Name        string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
-	Severity    string `json:"severity"`       // critical | high | medium | low
-	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
-	Summary     string `json:"summary"`
-	Evidence    string `json:"evidence"`
-	Report      string `json:"report,omitempty"`       // detailed report (Markdown); returned only by the detail endpoint, empty in lists
-	ReportZH    string `json:"report_zh,omitempty"`    // cached Chinese translation of report; detail endpoint only
-	DuplicateOf string `json:"duplicate_of,omitempty"` // canonical finding id when this row repeats an existing issue
+	ID            string `json:"id"`
+	FindingID     string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
+	VulnClass     string `json:"vulnclass"`
+	Name          string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
+	Severity      string `json:"severity"`       // critical | high | medium | low
+	Status        string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState   string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Summary       string `json:"summary"`
+	Evidence      string `json:"evidence"`
+	Report        string `json:"report,omitempty"`          // detailed report (Markdown); returned only by the detail endpoint, empty in lists
+	ReportZH      string `json:"report_zh,omitempty"`       // cached Chinese translation of report; detail endpoint only
+	DuplicateOf   string `json:"duplicate_of,omitempty"`    // canonical finding id when this row repeats an existing issue
+	FindingCaseID string `json:"finding_case_id,omitempty"` // semantic finding case this finding currently belongs to
 
 	IntentID        string            `json:"intent_id,omitempty"`
 	ParamID         string            `json:"param_id,omitempty"`
@@ -434,6 +437,14 @@ type FindingDTO struct {
 	Assets          []FindingAssetDTO `json:"assets,omitempty"`
 	AssetRefs       []AssetRefDTO     `json:"asset_refs,omitempty"`
 	TS              string            `json:"ts"`
+}
+
+// taskModeOrDefault keeps legacy tasks (empty task_mode) on goal semantics.
+func taskModeOrDefault(mode string) string {
+	if mode == "" {
+		return db.TaskModeGoal
+	}
+	return mode
 }
 
 // FindingAssetDTO is one asset a finding is anchored to, pre-labelled for display.

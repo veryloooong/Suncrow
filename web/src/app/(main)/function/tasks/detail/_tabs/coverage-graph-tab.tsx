@@ -15,6 +15,7 @@ import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
 import type { CoverageAssetRef, CoverageAssetRefs, CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { coverageGraphReducer, initCoverageGraphState } from "../_state/coverage-graph.reducer";
 
@@ -24,16 +25,58 @@ const FOLD_STEP = 20;
 
 type Kind = CoverageGraphNode["kind"];
 
-type KindMeta = { label: string; icon: LucideIcon; iconBg: string; hex: string; size: number };
+type KindMeta = { label: string; icon: LucideIcon; iconBg: string; hex: string; darkHex: string; size: number };
 
 const kindMeta: Record<Kind, KindMeta> = {
-  company: { label: t("Company"), icon: Building2, iconBg: "bg-slate-500", hex: "#64748b", size: 46 },
-  root_domain: { label: t("Root domain"), icon: Globe, iconBg: "bg-indigo-500", hex: "#6366f1", size: 38 },
-  subdomain: { label: t("Subdomain"), icon: Waypoints, iconBg: "bg-blue-500", hex: "#3b82f6", size: 30 },
-  ip: { label: "IP", icon: Server, iconBg: "bg-cyan-600", hex: "#0891b2", size: 28 },
-  service: { label: t("Service"), icon: Radio, iconBg: "bg-amber-500", hex: "#f59e0b", size: 26 },
-  app: { label: t("App"), icon: AppWindow, iconBg: "bg-fuchsia-500", hex: "#d946ef", size: 26 },
-  endpoint: { label: t("Endpoint"), icon: Link2, iconBg: "bg-rose-500", hex: "#f43f5e", size: 20 },
+  company: {
+    label: t("Company"),
+    icon: Building2,
+    iconBg: "bg-slate-500",
+    hex: "#64748b",
+    darkHex: "#94a3b8",
+    size: 46,
+  },
+  root_domain: {
+    label: t("Root domain"),
+    icon: Globe,
+    iconBg: "bg-indigo-500",
+    hex: "#6366f1",
+    darkHex: "#818cf8",
+    size: 38,
+  },
+  subdomain: {
+    label: t("Subdomain"),
+    icon: Waypoints,
+    iconBg: "bg-blue-500",
+    hex: "#3b82f6",
+    darkHex: "#60a5fa",
+    size: 30,
+  },
+  ip: { label: "IP", icon: Server, iconBg: "bg-cyan-600", hex: "#0891b2", darkHex: "#22d3ee", size: 28 },
+  service: {
+    label: t("Service"),
+    icon: Radio,
+    iconBg: "bg-amber-500",
+    hex: "#f59e0b",
+    darkHex: "#fbbf24",
+    size: 26,
+  },
+  app: {
+    label: t("App"),
+    icon: AppWindow,
+    iconBg: "bg-fuchsia-500",
+    hex: "#d946ef",
+    darkHex: "#e879f9",
+    size: 26,
+  },
+  endpoint: {
+    label: t("Endpoint"),
+    icon: Link2,
+    iconBg: "bg-rose-500",
+    hex: "#f43f5e",
+    darkHex: "#fb7185",
+    size: 20,
+  },
 };
 
 // G6 node icons use the platform's lucide icons: render lucide SVG paths (v1.22) as white-stroked
@@ -233,17 +276,149 @@ function toG6Nodes(renderNodes: RenderNode[]): G6NodeDatum[] {
 // Callback parameters use unknown to satisfy the G6 signature; nd() casts back to our top-level shape internally.
 const nd = (d: unknown) => d as G6NodeDatum;
 
-// Tested = solid highlight; in scope but untested = gray; out of scope / folded = lighter gray + dashed stroke.
-function nodeFill(d: G6NodeDatum): string {
-  if (d.fold) return "#f1f5f9";
-  if (!d.inScope) return "#e2e8f0";
-  if (d.tested) return kindMeta[d.kind].hex;
-  return "#94a3b8";
+type GraphRgb = [number, number, number];
+
+type CoverageGraphPalette = {
+  dark: boolean;
+  label: string;
+  labelBackground: string;
+  edge: string;
+  foldFill: string;
+  foldStroke: string;
+  outOfScopeFill: string;
+  outOfScopeStroke: string;
+  untestedFill: string;
+  untestedStroke: string;
+  testedStroke: string;
+};
+
+const LIGHT_GRAPH_FALLBACK = {
+  background: [240, 242, 247] as GraphRgb,
+  foreground: [71, 85, 105] as GraphRgb,
+  muted: [100, 116, 139] as GraphRgb,
+  card: [255, 255, 255] as GraphRgb,
+};
+
+const DARK_GRAPH_FALLBACK = {
+  background: [11, 15, 20] as GraphRgb,
+  foreground: [226, 232, 240] as GraphRgb,
+  muted: [148, 163, 184] as GraphRgb,
+  card: [17, 24, 32] as GraphRgb,
+};
+
+function mixGraphRgb(first: GraphRgb, second: GraphRgb, amount: number): GraphRgb {
+  const weight = Math.min(1, Math.max(0, amount));
+  return [
+    Math.round(first[0] + (second[0] - first[0]) * weight),
+    Math.round(first[1] + (second[1] - first[1]) * weight),
+    Math.round(first[2] + (second[2] - first[2]) * weight),
+  ];
 }
-function nodeStroke(d: G6NodeDatum): string {
-  if (d.fold || !d.inScope) return "#94a3b8";
-  if (d.tested) return "#0f766e";
-  return "#64748b";
+
+function graphRgb([red, green, blue]: GraphRgb): string {
+  return `rgb(${red}, ${green}, ${blue})`;
+}
+
+function graphRgba([red, green, blue]: GraphRgb, alpha: number): string {
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
+function readCoverageGraphPalette(resolvedMode: "light" | "dark"): CoverageGraphPalette {
+  const isDark =
+    typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : resolvedMode === "dark";
+  const fallback = isDark ? DARK_GRAPH_FALLBACK : LIGHT_GRAPH_FALLBACK;
+  let rootStyle: CSSStyleDeclaration | null = null;
+  let context: CanvasRenderingContext2D | null = null;
+
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    context = canvas.getContext("2d", { willReadFrequently: true });
+    rootStyle = getComputedStyle(document.documentElement);
+  }
+
+  const readColor = (name: string, fallbackColor: GraphRgb): GraphRgb => {
+    const raw = rootStyle?.getPropertyValue(name).trim();
+    if (!raw || !context) return fallbackColor;
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = "#010203";
+    context.fillStyle = raw;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = context.getImageData(0, 0, 1, 1).data;
+    if (red === 1 && green === 2 && blue === 3) return fallbackColor;
+    return [red, green, blue];
+  };
+
+  const background = readColor("--background", fallback.background);
+  const foreground = readColor("--foreground", fallback.foreground);
+  const muted = readColor("--muted-foreground", fallback.muted);
+  const card = readColor("--card", fallback.card);
+
+  return {
+    dark: isDark,
+    label: graphRgb(mixGraphRgb(muted, foreground, isDark ? 0.32 : 0.42)),
+    labelBackground: graphRgba(card, isDark ? 0.82 : 0.78),
+    edge: graphRgb(mixGraphRgb(background, muted, isDark ? 0.4 : 0.38)),
+    foldFill: graphRgb(mixGraphRgb(background, foreground, isDark ? 0.13 : 0.07)),
+    foldStroke: graphRgb(mixGraphRgb(background, muted, isDark ? 0.38 : 0.58)),
+    outOfScopeFill: graphRgb(mixGraphRgb(background, foreground, isDark ? 0.07 : 0.11)),
+    outOfScopeStroke: graphRgb(mixGraphRgb(background, muted, isDark ? 0.36 : 0.54)),
+    untestedFill: graphRgb(mixGraphRgb(background, foreground, isDark ? 0.36 : 0.46)),
+    untestedStroke: graphRgb(mixGraphRgb(background, foreground, isDark ? 0.62 : 0.6)),
+    testedStroke: isDark ? "#34d399" : "#0f766e",
+  };
+}
+
+function coveragePalettesEqual(first: CoverageGraphPalette, second: CoverageGraphPalette): boolean {
+  return (
+    first.dark === second.dark &&
+    first.label === second.label &&
+    first.labelBackground === second.labelBackground &&
+    first.edge === second.edge &&
+    first.foldFill === second.foldFill &&
+    first.foldStroke === second.foldStroke &&
+    first.outOfScopeFill === second.outOfScopeFill &&
+    first.outOfScopeStroke === second.outOfScopeStroke &&
+    first.untestedFill === second.untestedFill &&
+    first.untestedStroke === second.untestedStroke &&
+    first.testedStroke === second.testedStroke
+  );
+}
+
+function useCoverageGraphPalette(): CoverageGraphPalette {
+  const resolvedThemeMode = usePreferencesStore((state) => state.resolvedThemeMode);
+  const themePreset = usePreferencesStore((state) => state.themePreset);
+  const themeKey = `${themePreset}:${resolvedThemeMode}`;
+  const [state, setState] = React.useState(() => ({
+    key: themeKey,
+    palette: readCoverageGraphPalette(resolvedThemeMode),
+  }));
+
+  React.useEffect(() => {
+    const nextPalette = readCoverageGraphPalette(resolvedThemeMode);
+    setState((previous) => {
+      const samePalette = coveragePalettesEqual(previous.palette, nextPalette);
+      if (previous.key === themeKey && samePalette) return previous;
+      return { key: themeKey, palette: samePalette ? previous.palette : nextPalette };
+    });
+  }, [resolvedThemeMode, themeKey]);
+
+  return state.palette;
+}
+
+// Tested = solid highlight; in scope but untested = gray; out of scope / folded = lighter gray + dashed stroke.
+function nodeFill(d: G6NodeDatum, palette: CoverageGraphPalette): string {
+  if (d.fold) return palette.foldFill;
+  if (!d.inScope) return palette.outOfScopeFill;
+  if (d.tested) return palette.dark ? kindMeta[d.kind].darkHex : kindMeta[d.kind].hex;
+  return palette.untestedFill;
+}
+function nodeStroke(d: G6NodeDatum, palette: CoverageGraphPalette): string {
+  if (d.fold) return palette.foldStroke;
+  if (!d.inScope) return palette.outOfScopeStroke;
+  if (d.tested) return palette.testedStroke;
+  return palette.untestedStroke;
 }
 
 // ---------------------------------------------------------------------------
@@ -461,6 +636,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const [state, dispatch] = React.useReducer(coverageGraphReducer, undefined, initCoverageGraphState);
   const { data, expanded, loading } = state;
   const { asset: selectedAsset, foldId: selectedFoldId } = state.selection;
+  const palette = useCoverageGraphPalette();
 
   const containerRef = React.useRef<HTMLDivElement>(null);
   const graphRef = React.useRef<G6Graph | null>(null);
@@ -541,12 +717,13 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
         container: containerRef.current,
         autoResize: true,
         autoFit: "view",
-        background: "#f0f2f7",
+        background: "transparent",
+        theme: palette.dark ? "dark" : "light",
         node: {
           style: {
             size: (d: unknown) => nd(d).size,
-            fill: (d: unknown) => nodeFill(nd(d)),
-            stroke: (d: unknown) => nodeStroke(nd(d)),
+            fill: (d: unknown) => nodeFill(nd(d), palette),
+            stroke: (d: unknown) => nodeStroke(nd(d), palette),
             lineWidth: (d: unknown) => (nd(d).fold || !nd(d).inScope ? 1 : 1.5),
             lineDash: (d: unknown) => (nd(d).fold || !nd(d).inScope ? [3, 3] : [0]),
             iconSrc: (d: unknown) => (nd(d).fold ? FOLD_ICON : KIND_ICON[nd(d).kind]),
@@ -555,15 +732,15 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             labelText: (d: unknown) => nd(d).lbl,
             labelFontSize: 10,
             labelPlacement: "bottom",
-            labelFill: "#475569",
+            labelFill: palette.label,
             labelBackground: true,
-            labelBackgroundFill: "rgba(255,255,255,0.75)",
+            labelBackgroundFill: palette.labelBackground,
             labelBackgroundRadius: 3,
             labelPadding: [1, 3],
           },
         },
         edge: {
-          style: { stroke: "#cbd5e1", lineWidth: 1, endArrow: false },
+          style: { stroke: palette.edge, lineWidth: 1, endArrow: false },
         },
         layout: {
           type: "d3-force",
@@ -606,7 +783,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
       graph?.destroy();
       graphRef.current = null;
     };
-  }, [applyData]);
+  }, [applyData, palette]);
 
   // Visible set changed → re-feed data + layout. sig is only a re-layout trigger (applyData reads gDataRef).
   // biome-ignore lint/correctness/useExhaustiveDependencies: sig is a deliberate re-layout trigger dependency
@@ -631,7 +808,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const inScope = data?.nodes.filter((n) => n.in_scope).length ?? 0;
 
   return (
-    <div className="relative h-full w-full">
+    <div className="relative h-full w-full bg-muted transition-colors dark:bg-background">
       <div ref={containerRef} className="h-full w-full" />
 
       {/* Legend + stats + refresh (overlay) */}
@@ -678,12 +855,12 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
                 <span className="size-3 rounded-full bg-emerald-500" /> {t("Tested (highlighted)")}
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="size-3 rounded-full bg-neutral-400" /> {t("Untested")}
+                <span className="size-3 rounded-full bg-muted-foreground/55" /> {t("Untested")}
               </span>
             </>
           )}
           <span className="inline-flex items-center gap-1.5">
-            <span className="size-3 rounded-full border border-dashed border-neutral-400 bg-neutral-200" />{" "}
+            <span className="size-3 rounded-full border border-muted-foreground/50 border-dashed bg-muted" />{" "}
             {t("Out of scope")}
           </span>
         </div>

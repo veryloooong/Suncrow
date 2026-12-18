@@ -1,7 +1,6 @@
+import { buildInstallCommand } from "./scan-install.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-
-import { buildInstallCommand } from "./scan-install.ts";
 
 test("buildInstallCommand emits a self-contained Linux bootstrap", () => {
   const cmd = buildInstallCommand(

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -10,8 +11,136 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/norma/harness"
 	"github.com/LCUstiEcho/suncrow/agent"
+	"github.com/LCUstiEcho/suncrow/db"
 )
+
+// startTriageTask launches the single restricted triage run for a triage-mode
+// task. The planner/worker engine loops are never started for these tasks.
+func (s *Server) startTriageTask(t *Task) {
+	if t == nil || t.TaskMode != db.TaskModeTriage {
+		return
+	}
+	s.triageMu.Lock()
+	if s.triageRunning == nil {
+		s.triageRunning = map[string]bool{}
+	}
+	if s.triageRunning[t.ID] {
+		s.triageMu.Unlock()
+		return
+	}
+	s.triageRunning[t.ID] = true
+	s.triageMu.Unlock()
+
+	clear := func() {
+		s.engine.started.Delete(t.ID)
+		s.triageMu.Lock()
+		delete(s.triageRunning, t.ID)
+		s.triageMu.Unlock()
+	}
+
+	// Register inside deleteMu's read lock so StopTask cannot race WG.Add with
+	// Wait; the triage run is then cancelled and awaited by task deletion.
+	s.engine.deleteMu.RLock()
+	if s.engine.IsDeleting(t.ID) {
+		s.engine.deleteMu.RUnlock()
+		clear()
+		return
+	}
+	rt := s.engine.registerTaskRoutines(s.ctx, t.ID, 1)
+	s.engine.deleteMu.RUnlock()
+	if rt == nil {
+		clear()
+		return
+	}
+	s.engine.started.Store(t.ID, true)
+	s.engine.touch(t.ID)
+	s.engine.startDeadlineCoordinator(s.ctx, t)
+	runTaskRoutine(rt, func(loopCtx context.Context) {
+		defer clear()
+		s.runTriageTask(loopCtx, t)
+	})
+}
+
+func (s *Server) runTriageTask(parent context.Context, t *Task) {
+	if t == nil || t.TaskMode != db.TaskModeTriage || t.Store == nil || s.engine.IsDeleting(t.ID) {
+		return
+	}
+	ctx := s.engine.execContextFor(parent, t.ID)
+	if ctx.Err() != nil || s.engine.IsPaused(t.ID) {
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	s.engine.stampFirstRun(t)
+	ctx = s.engine.clockCtx(ctx, t, false)
+	taskID, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return
+	}
+	var hooks harness.HookRunner
+	if t.TargetGuard != nil {
+		hooks = t.TargetGuard.Hooks()
+	}
+	s.engine.emitActivity(t, db.Activity{
+		Worker: "triage", Kind: "text",
+		Summary: "Reviewing recorded findings and maintaining finding cases",
+	})
+	s.engine.BeginLLMCall(t.ID)
+	bundle := s.agentsForTask(t)
+	text, runErr := bundle.main.RunTriage(ctx, taskID, s.m.Assets(), t.Store, t.Goal, t.Description, hooks, func(a db.Activity) {
+		s.engine.emitActivity(t, a)
+	})
+	s.engine.EndLLMCall(t.ID)
+	if s.engine.IsDeleting(t.ID) || s.engine.IsPaused(t.ID) || s.engine.isSettling(t.ID) || ctx.Err() != nil {
+		return
+	}
+	if runErr != nil {
+		// The deadline coordinator owns the terminal state once the task's
+		// absolute deadline has passed; do not race it with "failed".
+		if dl := t.lifecycleSnapshot().DeadlineAt; dl > 0 && time.Now().Unix() >= dl {
+			s.engine.emitActivity(t, db.Activity{
+				Worker: "triage", Kind: "result", IsError: true,
+				Summary: "Finding triage stopped at the task deadline", Detail: runErr.Error(),
+			})
+			return
+		}
+		msg := "Finding triage failed: " + runErr.Error()
+		log.Printf("[triage] task %s: %s", t.ID, msg)
+		s.engine.emitActivity(t, db.Activity{
+			Worker: "triage", Kind: "result", IsError: true, Summary: msg, Detail: runErr.Error(),
+		})
+		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
+			log.Printf("[triage] task %s failed to persist failed status: %v", t.ID, ferr)
+		} else if won {
+			go s.reconcileConcurrency()
+		}
+		return
+	}
+	summary := strings.TrimSpace(text)
+	if summary == "" {
+		summary = "Finding triage completed"
+	}
+	s.engine.emitActivity(t, db.Activity{
+		Worker: "triage", Kind: "result", Summary: truncateActivityText(summary, 500), Detail: summary,
+	})
+	if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "done", ""); ferr != nil {
+		log.Printf("[triage] task %s failed to persist done status: %v", t.ID, ferr)
+	} else if won {
+		go s.reconcileConcurrency()
+	}
+}
+
+func truncateActivityText(s string, max int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= max {
+		return string(r)
+	}
+	return string(r[:max]) + "…"
+}
 
 // triageClient builds the advisory triage client from the configured profile, or
 // nil when triage is off. The profile's base_url must serve the decision-model

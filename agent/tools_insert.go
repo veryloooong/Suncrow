@@ -245,6 +245,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			},
 		}, "assets"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if err := t.refuseInTriage("insert_assets"); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if t.as == nil {
 				return actool.Errorf("insert_assets is not enabled: AssetStore is not initialized"), nil
 			}
@@ -457,6 +460,9 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 			"logo":    str("company logo URL (optional; only effective when creating a new company)"),
 		}, "company", "scope"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if err := t.refuseInTriage("add_company_scope"); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if t.cs == nil {
 				return actool.Errorf("add_company_scope is not enabled: CompanyStore is not initialized"), nil
 			}
@@ -518,6 +524,9 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			"reason":  str("basis for adding (for audit); required"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			if err := t.refuseInTriage("add_task_scope"); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if t.as == nil {
 				return actool.Errorf("add_task_scope is not enabled: AssetStore is not initialized"), nil
 			}
@@ -829,7 +838,7 @@ func splitLines(s string) []string {
 
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.getIntentContext(),
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
@@ -876,11 +885,14 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// worker only executes and writes back its single intent):
 		// list_facts / list_companies / list_worker_traces.
 	}
+	// Workers only read finding cases; creating/merging/reviewing cases is a
+	// planner/main-agent triage duty.
+	return append(tools, t.findingCaseReadTools()...)
 }
 
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
-	return []actool.CoreTool{
+	tools := []actool.CoreTool{
 		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
@@ -905,6 +917,7 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		// (by type + paginated), and decide on supplementary testing yourself.
 		t.listUntestedAssets(),
 	}
+	return append(tools, t.FindingCaseTools()...)
 }
 
 // AllDomainTools returns the union of all domain tools across all agent types,

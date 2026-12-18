@@ -180,8 +180,12 @@ VALUES($1,$2,'service',$3,$4,$5::jsonb,$6)`,
 		t.Fatalf("changed item missing: %v", diff["items"])
 	}
 	changes, _ := changedItem["changes"].([]any)
-	if len(changes) != 2 || changedItem["changes_total"].(float64) != 2 {
+	if len(changes) != 1 || changedItem["changes_total"].(float64) != 1 {
 		t.Fatalf("field changes = %v", changedItem)
+	}
+	change, _ := changes[0].(map[string]any)
+	if change["field"] != "v" || change["before"] != "4" || change["after"] != "5" {
+		t.Fatalf("field change = %v", changes[0])
 	}
 
 	rec, out = h.do(http.MethodGet, fmt.Sprintf("/api/scan/jobs/%d/diff?base=%d&change=added", currentJobID, baseJobID), h.token, nil)
@@ -201,7 +205,7 @@ VALUES($1,$2,'service',$3,$4,$5::jsonb,$6)`,
 	if diff["matched"].(float64) != 1 || len(diff["items"].([]any)) != 1 {
 		t.Fatalf("field filter = %v", diff)
 	}
-	if fields, _ := diff["fields"].([]any); len(fields) != 2 {
+	if fields, _ := diff["fields"].([]any); len(fields) != 1 || fields[0] != "v" {
 		t.Fatalf("diff field list = %v", diff["fields"])
 	}
 

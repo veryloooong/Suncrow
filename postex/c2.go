@@ -238,6 +238,9 @@ func (s *Service) TestC2Provider(ctx context.Context, providerID int64) (C2Healt
 	if s.C2 == nil {
 		return C2Health{}, ErrC2NotConfigured
 	}
+	if checker, ok := s.C2.(interface{ Configured() bool }); ok && !checker.Configured() {
+		return C2Health{}, ErrC2NotConfigured
+	}
 	target, provider, err := s.c2Target(ctx, providerID)
 	if err != nil {
 		return C2Health{}, err

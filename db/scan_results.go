@@ -330,6 +330,9 @@ func applyObservationTx(as *AssetStore, tx *sql.Tx, jobID, runID, obsID, taskID,
 					return out, err
 				}
 			}
+			if _, err := tx.Exec(`UPDATE scan_observations SET collection_materialized_at=now() WHERE id=$1`, obsID); err != nil {
+				return out, err
+			}
 			return out, nil
 		}
 		if obs.MatchContext != nil &&
@@ -375,12 +378,18 @@ func applyObservationTx(as *AssetStore, tx *sql.Tx, jobID, runID, obsID, taskID,
 					return out, err
 				}
 			}
+			if err := applyObservationCollectionTx(as, id, &payload, engine, "scan"); err != nil {
+				return out, err
+			}
 		}
 	}
 	if payload.Candidate != nil {
 		if err := applyObservationCandidateTx(tx, jobID, runID, obsID, companyID, engine, defaultCategory, redact, obs, payload.Candidate, &out); err != nil {
 			return out, err
 		}
+	}
+	if _, err := tx.Exec(`UPDATE scan_observations SET collection_materialized_at=now() WHERE id=$1`, obsID); err != nil {
+		return out, err
 	}
 	return out, nil
 }
@@ -613,6 +622,7 @@ func upsertObservationAsset(as *AssetStore, taskID int64, a *ingest.Asset) (int6
 				AssetID: assetID, IP: a.IP, Port: a.Port, Protocol: proto,
 				ServiceName: a.ServiceName, Product: a.ServiceProduct,
 				Version: a.ServiceVersion, CPE: a.ServiceCPE,
+				Source: sanitizeCollectionSource(as.provenanceFor(taskID).SourceKind, AssetSourceLegacy),
 			}); err != nil {
 				return 0, err
 			}
@@ -669,29 +679,51 @@ func (s *AssetStore) UpdateAssetEnrichment(assetID int64, e AssetEnrichment) err
 	if e.FirstSeen != nil && !e.FirstSeen.IsZero() {
 		firstSeen = *e.FirstSeen
 	}
+	priority := s.provenancePriority(0)
 	_, err = s.execer().Exec(`
 UPDATE assets SET
-    web_server = COALESCE(NULLIF($2,''), web_server),
-    cdn_name = COALESCE(NULLIF($3,''), cdn_name),
-    jarm = COALESCE(NULLIF($4,''), jarm),
+    web_server = CASE
+        WHEN $16::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF($2,''), assets.web_server)
+        ELSE COALESCE(NULLIF(assets.web_server,''), NULLIF($2,''), '') END,
+    cdn_name = CASE
+        WHEN $16::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF($3,''), assets.cdn_name)
+        ELSE COALESCE(NULLIF(assets.cdn_name,''), NULLIF($3,''), '') END,
+    jarm = CASE
+        WHEN $16::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF($4,''), assets.jarm)
+        ELSE COALESCE(NULLIF(assets.jarm,''), NULLIF($4,''), '') END,
     tags = (SELECT ARRAY(SELECT DISTINCT unnest(assets.tags || $5::text[]))),
     tls = assets.tls || $6::jsonb,
-    response_body_hash = COALESCE(NULLIF($7,''), response_body_hash),
+    response_body_hash = CASE
+        WHEN $16::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF($7,''), assets.response_body_hash)
+        ELSE COALESCE(NULLIF(assets.response_body_hash,''), NULLIF($7,''), '') END,
     first_seen = CASE WHEN $8::timestamptz IS NULL THEN first_seen ELSE LEAST(first_seen, $8::timestamptz) END,
-    screenshot_artifact_id = COALESCE(NULLIF($9::bigint,0), screenshot_artifact_id),
+    screenshot_artifact_id = CASE
+        WHEN $16::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF($9::bigint,0), assets.screenshot_artifact_id)
+        ELSE COALESCE(assets.screenshot_artifact_id, NULLIF($9::bigint,0)) END,
     screenshot_attempts = CASE WHEN NULLIF($9::bigint,0) IS NULL THEN screenshot_attempts ELSE 0 END,
     screenshot_skip_reason = CASE WHEN NULLIF($9::bigint,0) IS NULL THEN screenshot_skip_reason ELSE '' END,
     record_value = (SELECT ARRAY(SELECT DISTINCT unnest(assets.record_value || $10::text[]))),
     country_code = COALESCE(NULLIF(assets.country_code,''), NULLIF($11,''), ''),
     icp = COALESCE(NULLIF(assets.icp,''), NULLIF($12,'')),
     extra = assets.extra || $13::jsonb,
-    favicon_mmh3 = COALESCE(NULLIF(assets.favicon_mmh3,''), NULLIF($14,'')),
-    favicon_url = COALESCE(NULLIF(assets.favicon_url,''), NULLIF($15,''), '')
+    favicon_mmh3 = CASE
+        WHEN $16::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF($14,''), assets.favicon_mmh3)
+        ELSE COALESCE(NULLIF(assets.favicon_mmh3,''), NULLIF($14,'')) END,
+    favicon_url = CASE
+        WHEN $16::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF($15,''), assets.favicon_url)
+        ELSE COALESCE(NULLIF(assets.favicon_url,''), NULLIF($15,''), '') END
 WHERE id=$1`,
 		assetID, strings.TrimSpace(e.WebServer), strings.TrimSpace(e.CDNName), strings.TrimSpace(e.JARM),
 		tags, tls, strings.TrimSpace(e.ResponseBodyHash), firstSeen, e.ScreenshotArtifactID,
 		recordValues, strings.ToUpper(strings.TrimSpace(e.CountryCode)), SanitizeAssetText(e.ICP, 64), string(metadataJSON),
-		SanitizeAssetText(e.FaviconMMH3, 128), SanitizeAssetText(e.FaviconURL, 2048))
+		SanitizeAssetText(e.FaviconMMH3, 128), SanitizeAssetText(e.FaviconURL, 2048), priority)
 	return err
 }
 
@@ -793,7 +825,9 @@ UPDATE assets SET
     content_length = COALESCE($3, content_length),
     page_title = COALESCE(NULLIF($4,''), page_title),
     updated_at = now()
-WHERE id=$1`, assetID, statusCode, contentLength, title)
+WHERE id=$1
+  AND asset_source_priority(primary_source_kind) <= asset_collection_source_priority('enrich')`,
+		assetID, statusCode, contentLength, title)
 	return err
 }
 
@@ -814,7 +848,9 @@ UPDATE assets SET
     favicon_mmh3 = COALESCE(NULLIF(favicon_mmh3,''), NULLIF($2,'')),
     favicon_url = COALESCE(NULLIF(favicon_url,''), NULLIF($3,'')),
     updated_at = now()
-WHERE id=$1`, assetID, hash, iconURL)
+WHERE id=$1
+  AND asset_source_priority(primary_source_kind) <= asset_collection_source_priority('enrich')`,
+		assetID, hash, iconURL)
 	return err
 }
 

@@ -456,10 +456,52 @@ export function AssetOverviewPanel({
                   </div>
                   {((health.invalid_screenshot_refs ?? 0) > 0 || (health.stale_screenshot_jobs ?? 0) > 0) && (
                     <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-400">
-                      {t("Invalid screenshot refs")}: {health.invalid_screenshot_refs ?? 0} ·{" "}
-                      {t("Stale jobs")}: {health.stale_screenshot_jobs ?? 0}
+                      {t("Invalid screenshot refs")}: {health.invalid_screenshot_refs ?? 0} · {t("Stale jobs")}:{" "}
+                      {health.stale_screenshot_jobs ?? 0}
                     </div>
                   )}
+                  <div className="space-y-2 border-t pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 font-medium text-xs">
+                        <DatabaseIcon className="size-3.5 text-muted-foreground" />
+                        {t("Structured collection coverage")}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground tabular-nums">
+                        {t("{covered} of {total} assets", {
+                          covered: health.structured_covered ?? 0,
+                          total: health.structured_total ?? 0,
+                        })}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <CoverageStat
+                        label={t("HTTP detail")}
+                        covered={health.http_detail_covered ?? 0}
+                        total={health.http_detail_total ?? 0}
+                      />
+                      <CoverageStat label={t("DNS")} covered={health.dns_covered ?? 0} total={health.dns_total ?? 0} />
+                      <CoverageStat
+                        label={t("Certificates")}
+                        covered={health.certificate_covered ?? 0}
+                        total={health.certificate_total ?? 0}
+                      />
+                      <CoverageStat
+                        label={t("Services")}
+                        covered={health.service_covered ?? 0}
+                        total={health.service_total ?? 0}
+                      />
+                      <CoverageStat
+                        label={t("Identity")}
+                        covered={health.identity_covered ?? 0}
+                        total={health.identity_total ?? 0}
+                      />
+                      <CoverageStat
+                        label={t("Relationships")}
+                        covered={health.relationship_covered ?? 0}
+                        total={health.relationship_total ?? 0}
+                      />
+                    </div>
+                  </div>
                 </>
               )}
               <Button
@@ -476,7 +518,6 @@ export function AssetOverviewPanel({
               </Button>
             </CardContent>
           </Card>
-
         </div>
       </div>
     </div>
@@ -530,6 +571,26 @@ function HealthStat({ label, value }: { label: string; value: string }) {
     <div className="rounded-lg border bg-muted/15 px-2 py-1.5">
       <div className="font-semibold text-sm tabular-nums">{value}</div>
       <div className="text-[10px] text-muted-foreground">{label}</div>
+    </div>
+  );
+}
+
+function CoverageStat({ label, covered, total }: { label: string; covered: number; total: number }) {
+  const percent = total > 0 ? Math.round((covered / total) * 100) : 0;
+  return (
+    <div className="rounded-lg border bg-muted/15 px-2 py-1.5">
+      <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+        <span className="truncate">{label}</span>
+        <span className="tabular-nums">
+          {covered}/{total}
+        </span>
+      </div>
+      <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
+        <div
+          className="h-full rounded-full bg-emerald-500 transition-[width]"
+          style={{ width: `${Math.max(covered > 0 ? 3 : 0, percent)}%` }}
+        />
+      </div>
     </div>
   );
 }

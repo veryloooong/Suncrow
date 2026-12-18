@@ -222,11 +222,13 @@ function requiredCredentialHeaders(plugin: Plugin) {
     if (!item || typeof item !== "object") return [];
     const record = item as Record<string, unknown>;
     if (typeof record.header !== "string" || typeof record.secret !== "string") return [];
-    return [{
-      header: record.header,
-      secret: record.secret,
-      prefix: typeof record.prefix === "string" ? record.prefix : "",
-    }];
+    return [
+      {
+        header: record.header,
+        secret: record.secret,
+        prefix: typeof record.prefix === "string" ? record.prefix : "",
+      },
+    ];
   });
 }
 
@@ -265,11 +267,7 @@ function runBadge(status: string) {
 
 function catalogStatusBadge(status: string) {
   const variant =
-    status === "approved" || status === "installed"
-      ? "default"
-      : status === "rejected"
-        ? "destructive"
-        : "secondary";
+    status === "approved" || status === "installed" ? "default" : status === "rejected" ? "destructive" : "secondary";
   const label =
     status === "pending"
       ? tx("待审核", "Pending")
@@ -280,17 +278,21 @@ function catalogStatusBadge(status: string) {
           : status === "installed"
             ? tx("已安装", "Installed")
             : status || "—";
-  return <Badge variant={variant} className="font-normal">{label}</Badge>;
+  return (
+    <Badge variant={variant} className="font-normal">
+      {label}
+    </Badge>
+  );
 }
 
 function severityBadge(severity: string) {
   const variant =
-    severity === "critical" || severity === "high"
-      ? "destructive"
-      : severity === "medium"
-        ? "secondary"
-        : "outline";
-  return <Badge variant={variant} className="font-normal capitalize">{severity || "—"}</Badge>;
+    severity === "critical" || severity === "high" ? "destructive" : severity === "medium" ? "secondary" : "outline";
+  return (
+    <Badge variant={variant} className="font-normal capitalize">
+      {severity || "—"}
+    </Badge>
+  );
 }
 
 export default function CollectionPluginsPage() {
@@ -361,10 +363,7 @@ export default function CollectionPluginsPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [pluginRes, companyRes] = await Promise.all([
-        apiFetch("/scan/collection-plugins"),
-        apiFetch("/companies"),
-      ]);
+      const [pluginRes, companyRes] = await Promise.all([apiFetch("/scan/collection-plugins"), apiFetch("/companies")]);
       if (!pluginRes.ok) {
         throw new Error(await errorMessage(pluginRes, tx("加载采集插件失败", "Failed to load collector plugins")));
       }
@@ -454,8 +453,7 @@ export default function CollectionPluginsPage() {
   }, [plugins, query, trustFilter]);
 
   const filteredCatalog = React.useMemo(
-    () =>
-      catalog.filter((entry) => catalogStatus === "all" || entry.status === catalogStatus),
+    () => catalog.filter((entry) => catalogStatus === "all" || entry.status === catalogStatus),
     [catalog, catalogStatus],
   );
 
@@ -464,9 +462,7 @@ export default function CollectionPluginsPage() {
     try {
       const parsed = JSON.parse(manifestText) as Record<string, unknown>;
       const manifest =
-        parsed.manifest && typeof parsed.manifest === "object"
-          ? (parsed.manifest as Record<string, unknown>)
-          : parsed;
+        parsed.manifest && typeof parsed.manifest === "object" ? (parsed.manifest as Record<string, unknown>) : parsed;
       return {
         name: String(manifest.name ?? ""),
         slug: String(manifest.slug ?? ""),
@@ -514,9 +510,7 @@ export default function CollectionPluginsPage() {
       return;
     }
     const manifest =
-      parsed.manifest && typeof parsed.manifest === "object"
-        ? (parsed.manifest as Record<string, unknown>)
-        : parsed;
+      parsed.manifest && typeof parsed.manifest === "object" ? (parsed.manifest as Record<string, unknown>) : parsed;
     if (!signature.trim() && !ackUnsigned) {
       toast.error(tx("未签名插件必须显式确认", "Unsigned plugins require explicit acknowledgement"));
       return;
@@ -541,12 +535,7 @@ export default function CollectionPluginsPage() {
         throw new Error(await errorMessage(res, tx("导入采集插件失败", "Failed to import collector plugin")));
       }
       const payload = (await res.json()) as { plugin?: Plugin };
-      toast.success(
-        tx(
-          `插件 ${payload.plugin?.name ?? ""} 已导入`,
-          `Plugin ${payload.plugin?.name ?? ""} imported`,
-        ),
-      );
+      toast.success(tx(`插件 ${payload.plugin?.name ?? ""} 已导入`, `Plugin ${payload.plugin?.name ?? ""} imported`));
       setImportOpen(false);
       await load();
     } catch (err) {
@@ -566,11 +555,7 @@ export default function CollectionPluginsPage() {
       if (!res.ok) {
         throw new Error(await errorMessage(res, tx("更新插件状态失败", "Failed to update plugin state")));
       }
-      toast.success(
-        plugin.enabled
-          ? tx("插件已禁用", "Plugin disabled")
-          : tx("插件已启用", "Plugin enabled"),
-      );
+      toast.success(plugin.enabled ? tx("插件已禁用", "Plugin disabled") : tx("插件已启用", "Plugin enabled"));
       await load();
     } catch (err) {
       toast.error((err as Error).message);
@@ -613,11 +598,7 @@ export default function CollectionPluginsPage() {
       if (!res.ok) {
         throw new Error(payload.error || (await errorMessage(res, tx("运行采集插件失败", "Collector run failed"))));
       }
-      toast.success(
-        dryRun
-          ? tx("试运行完成", "Dry run completed")
-          : tx("采集插件已执行", "Collector run completed"),
-      );
+      toast.success(dryRun ? tx("试运行完成", "Dry run completed") : tx("采集插件已执行", "Collector run completed"));
       await load();
     } catch (err) {
       toast.error((err as Error).message);
@@ -794,9 +775,7 @@ export default function CollectionPluginsPage() {
         sync_interval_minutes: Number(sourceSyncIntervalMinutes) || 0,
       };
       const res = await apiFetch(
-        editingSource
-          ? `/scan/collection-plugins/sources/${editingSource.id}`
-          : "/scan/collection-plugins/sources",
+        editingSource ? `/scan/collection-plugins/sources/${editingSource.id}` : "/scan/collection-plugins/sources",
         {
           method: editingSource ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json" },
@@ -806,9 +785,9 @@ export default function CollectionPluginsPage() {
       if (!res.ok) {
         throw new Error(await errorMessage(res, tx("保存注册源失败", "Failed to save registry source")));
       }
-      toast.success(editingSource
-        ? tx("注册源已更新", "Registry source updated")
-        : tx("注册源已创建", "Registry source created"));
+      toast.success(
+        editingSource ? tx("注册源已更新", "Registry source updated") : tx("注册源已创建", "Registry source created"),
+      );
       setSourceOpen(false);
       await loadRegistry();
     } catch (err) {
@@ -819,7 +798,14 @@ export default function CollectionPluginsPage() {
   };
 
   const deleteSource = async (source: RegistrySource) => {
-    if (!window.confirm(tx(`删除注册源“${source.name}”？目录和撤销记录会一并移除。`, `Delete registry source "${source.name}"? Its catalog and revocations will be removed.`))) {
+    if (
+      !window.confirm(
+        tx(
+          `删除注册源“${source.name}”？目录和撤销记录会一并移除。`,
+          `Delete registry source "${source.name}"? Its catalog and revocations will be removed.`,
+        ),
+      )
+    ) {
       return;
     }
     try {
@@ -842,9 +828,9 @@ export default function CollectionPluginsPage() {
       if (!res.ok) {
         throw new Error(await errorMessage(res, tx("同步注册源失败", "Registry sync failed")));
       }
-      toast.success(kind === "index"
-        ? tx("插件索引已同步", "Plugin index synced")
-        : tx("撤销列表已同步", "Revocations synced"));
+      toast.success(
+        kind === "index" ? tx("插件索引已同步", "Plugin index synced") : tx("撤销列表已同步", "Revocations synced"),
+      );
       await loadRegistry();
     } catch (err) {
       toast.error((err as Error).message);
@@ -870,9 +856,9 @@ export default function CollectionPluginsPage() {
       if (!res.ok) {
         throw new Error(await errorMessage(res, tx("审核目录条目失败", "Failed to review catalog entry")));
       }
-      toast.success(approve
-        ? tx("目录条目已批准", "Catalog entry approved")
-        : tx("目录条目已拒绝", "Catalog entry rejected"));
+      toast.success(
+        approve ? tx("目录条目已批准", "Catalog entry approved") : tx("目录条目已拒绝", "Catalog entry rejected"),
+      );
       setReviewEntry(null);
       await loadRegistry();
     } catch (err) {
@@ -920,7 +906,12 @@ export default function CollectionPluginsPage() {
 
   const submitRevoke = async () => {
     if (!revokeSlug.trim() || !revokeReason.trim() || (!revokeVersion.trim() && !revokeDigest.trim())) {
-      toast.error(tx("请填写 Slug、原因，并至少指定版本或清单摘要", "Enter a slug, reason, and at least a version or manifest digest"));
+      toast.error(
+        tx(
+          "请填写 Slug、原因，并至少指定版本或清单摘要",
+          "Enter a slug, reason, and at least a version or manifest digest",
+        ),
+      );
       return;
     }
     setRevoking(true);
@@ -1029,195 +1020,198 @@ export default function CollectionPluginsPage() {
         <TabsList className="w-fit">
           <TabsTrigger value="inventory">
             {tx("插件清单", "Inventory")}
-            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 text-[10px]">{plugins.length}</Badge>
+            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 text-[10px]">
+              {plugins.length}
+            </Badge>
           </TabsTrigger>
           <TabsTrigger value="catalog">
             {tx("插件目录", "Catalog")}
             {pendingCatalogCount ? (
-              <Badge variant="destructive" className="ml-1.5 h-5 px-1.5 text-[10px]">{pendingCatalogCount}</Badge>
+              <Badge variant="destructive" className="ml-1.5 h-5 px-1.5 text-[10px]">
+                {pendingCatalogCount}
+              </Badge>
             ) : null}
           </TabsTrigger>
           <TabsTrigger value="sources">
             {tx("注册源", "Sources")}
-            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 text-[10px]">{sources.length}</Badge>
+            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 text-[10px]">
+              {sources.length}
+            </Badge>
           </TabsTrigger>
           <TabsTrigger value="revocations">
             {tx("撤销", "Revocations")}
-            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 text-[10px]">{activeRevocationCount}</Badge>
+            <Badge variant="secondary" className="ml-1.5 h-5 px-1.5 text-[10px]">
+              {activeRevocationCount}
+            </Badge>
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="inventory" className="m-0 flex min-h-0 flex-1 flex-col">
-      <Card className="min-h-0 flex-1 overflow-hidden">
-        <CardHeader className="gap-1 border-b px-4 py-3">
-          <CardTitle className="text-sm">{tx("插件清单", "Plugin inventory")}</CardTitle>
-          <CardDescription className="text-xs">
-            {tx(
-              "未签名插件导入后默认禁用，只能试运行；确认来源后手动启用。",
-              "Unsigned plugins are imported disabled and dry-run only until you explicitly enable them.",
-            )}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex h-full min-h-0 flex-col gap-3 p-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary" className="h-6 px-2 tabular-nums">
-              {filtered.length} / {plugins.length}
-            </Badge>
-            <div className="ml-auto flex items-center gap-2">
-              <Input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={tx("搜索名称、来源主机或 Key ID", "Search name, host or key ID")}
-                className="h-8 w-64"
-              />
-              <NativeSelect
-                value={trustFilter}
-                onChange={(event) => setTrustFilter(event.target.value)}
-                className="h-8 w-36"
-              >
-                <NativeSelectOption value="all">{tx("全部信任级别", "All trust levels")}</NativeSelectOption>
-                <NativeSelectOption value="signed">{tx("已签名", "Signed")}</NativeSelectOption>
-                <NativeSelectOption value="unsigned">{tx("未签名", "Unsigned")}</NativeSelectOption>
-              </NativeSelect>
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border">
-            <Table>
-              <TableHeader className="sticky top-0 z-10 bg-background">
-                <TableRow>
-                  <TableHead>{tx("插件", "Plugin")}</TableHead>
-                  <TableHead className="w-28">{tx("版本", "Version")}</TableHead>
-                  <TableHead className="w-32">{tx("信任", "Trust")}</TableHead>
-                  <TableHead className="w-24">{tx("状态", "State")}</TableHead>
-                  <TableHead>{tx("出网白名单", "Egress allowlist")}</TableHead>
-                  <TableHead className="w-44">{tx("动作", "Action")}</TableHead>
-                  <TableHead className="w-40 text-right">{tx("操作", "Actions")}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
-                  <TableRow>
-                    <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
-                      {tx("加载中…", "Loading…")}
-                    </TableCell>
-                  </TableRow>
-                ) : filtered.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={7} className="h-40 text-center">
-                      <div className="flex flex-col items-center gap-2 text-muted-foreground">
-                        <PuzzleIcon className="size-8 opacity-40" />
-                        <span>{tx("还没有采集插件", "No collector plugins yet")}</span>
-                        <Button size="sm" variant="outline" onClick={openImport}>
-                          <UploadIcon className="size-4" />
-                          {tx("导入第一个插件", "Import the first plugin")}
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  filtered.map((plugin) => (
-                    <TableRow key={plugin.id}>
-                      <TableCell>
-                        <div className="flex max-w-[360px] flex-col gap-1">
-                          <div className="flex items-center gap-2">
-                            <PuzzleIcon className="size-4 shrink-0 text-primary" />
-                            <span className="truncate font-medium">{plugin.name}</span>
-                            <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                              {plugin.slug}
-                            </span>
-                            <Badge variant="outline" className="shrink-0 text-[9px] font-normal">
-                              {plugin.origin === "registry" ? tx("注册源", "Registry") : tx("手动", "Manual")}
-                            </Badge>
-                          </div>
-                          <span className="line-clamp-1 text-xs text-muted-foreground">
-                            {plugin.description || manifestURL(plugin)}
-                          </span>
-                          {plugin.license ? (
-                            <span className="text-[10px] text-muted-foreground">{plugin.license}</span>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{plugin.version}</TableCell>
-                      <TableCell>{trustBadge(plugin)}</TableCell>
-                      <TableCell>
-                        {plugin.revoked_at ? (
-                          <Badge
-                            variant="destructive"
-                            className="font-normal"
-                            title={plugin.revoked_reason || tx("该版本已被撤销", "This version is revoked")}
-                          >
-                            {tx("已撤销", "Revoked")}
-                          </Badge>
-                        ) : (
-                          <Badge variant={plugin.enabled ? "default" : "secondary"} className="font-normal">
-                            {plugin.enabled ? tx("已启用", "Enabled") : tx("已禁用", "Disabled")}
-                          </Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex max-w-[280px] flex-wrap gap-1">
-                          {manifestHosts(plugin).map((host) => (
-                            <Badge key={host} variant="outline" className="font-mono text-[10px] font-normal">
-                              {host}
-                            </Badge>
-                          ))}
-                        </div>
-                      </TableCell>
-                      <TableCell className="max-w-[220px] truncate font-mono text-[10px] text-muted-foreground">
-                        {manifestURL(plugin)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2"
-                            onClick={() => openRun(plugin)}
-                          >
-                            <PlayIcon className="size-3.5" />
-                            {tx("运行", "Run")}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2"
-                            onClick={() => void openHistory(plugin)}
-                          >
-                            <HistoryIcon className="size-3.5" />
-                            {tx("记录", "History")}
-                          </Button>
-                          {requiredCredentialHeaders(plugin).length ? (
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="size-7"
-                              title={tx("插件凭据", "Plugin credentials")}
-                              onClick={() => void openCredentials(plugin)}
-                            >
-                              <KeyRoundIcon className="size-3.5" />
-                            </Button>
-                          ) : null}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2"
-                            onClick={() => void togglePlugin(plugin)}
-                            disabled={!!plugin.revoked_at}
-                          >
-                            <PowerIcon className={plugin.enabled ? "size-3.5 text-destructive" : "size-3.5"} />
-                            {plugin.enabled ? tx("禁用", "Disable") : tx("启用", "Enable")}
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
+          <Card className="min-h-0 flex-1 overflow-hidden">
+            <CardHeader className="gap-1 border-b px-4 py-3">
+              <CardTitle className="text-sm">{tx("插件清单", "Plugin inventory")}</CardTitle>
+              <CardDescription className="text-xs">
+                {tx(
+                  "未签名插件导入后默认禁用，只能试运行；确认来源后手动启用。",
+                  "Unsigned plugins are imported disabled and dry-run only until you explicitly enable them.",
                 )}
-              </TableBody>
-            </Table>
-          </div>
-        </CardContent>
-      </Card>
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex h-full min-h-0 flex-col gap-3 p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary" className="h-6 px-2 tabular-nums">
+                  {filtered.length} / {plugins.length}
+                </Badge>
+                <div className="ml-auto flex items-center gap-2">
+                  <Input
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={tx("搜索名称、来源主机或 Key ID", "Search name, host or key ID")}
+                    className="h-8 w-64"
+                  />
+                  <NativeSelect
+                    value={trustFilter}
+                    onChange={(event) => setTrustFilter(event.target.value)}
+                    className="h-8 w-36"
+                  >
+                    <NativeSelectOption value="all">{tx("全部信任级别", "All trust levels")}</NativeSelectOption>
+                    <NativeSelectOption value="signed">{tx("已签名", "Signed")}</NativeSelectOption>
+                    <NativeSelectOption value="unsigned">{tx("未签名", "Unsigned")}</NativeSelectOption>
+                  </NativeSelect>
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-auto rounded-lg border">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-background">
+                    <TableRow>
+                      <TableHead>{tx("插件", "Plugin")}</TableHead>
+                      <TableHead className="w-28">{tx("版本", "Version")}</TableHead>
+                      <TableHead className="w-32">{tx("信任", "Trust")}</TableHead>
+                      <TableHead className="w-24">{tx("状态", "State")}</TableHead>
+                      <TableHead>{tx("出网白名单", "Egress allowlist")}</TableHead>
+                      <TableHead className="w-44">{tx("动作", "Action")}</TableHead>
+                      <TableHead className="w-40 text-right">{tx("操作", "Actions")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {loading ? (
+                      <TableRow>
+                        <TableCell colSpan={7} className="h-32 text-center text-muted-foreground">
+                          {tx("加载中…", "Loading…")}
+                        </TableCell>
+                      </TableRow>
+                    ) : filtered.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={7} className="h-40 text-center">
+                          <div className="flex flex-col items-center gap-2 text-muted-foreground">
+                            <PuzzleIcon className="size-8 opacity-40" />
+                            <span>{tx("还没有采集插件", "No collector plugins yet")}</span>
+                            <Button size="sm" variant="outline" onClick={openImport}>
+                              <UploadIcon className="size-4" />
+                              {tx("导入第一个插件", "Import the first plugin")}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      filtered.map((plugin) => (
+                        <TableRow key={plugin.id}>
+                          <TableCell>
+                            <div className="flex max-w-[360px] flex-col gap-1">
+                              <div className="flex items-center gap-2">
+                                <PuzzleIcon className="size-4 shrink-0 text-primary" />
+                                <span className="truncate font-medium">{plugin.name}</span>
+                                <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                                  {plugin.slug}
+                                </span>
+                                <Badge variant="outline" className="shrink-0 text-[9px] font-normal">
+                                  {plugin.origin === "registry" ? tx("注册源", "Registry") : tx("手动", "Manual")}
+                                </Badge>
+                              </div>
+                              <span className="line-clamp-1 text-xs text-muted-foreground">
+                                {plugin.description || manifestURL(plugin)}
+                              </span>
+                              {plugin.license ? (
+                                <span className="text-[10px] text-muted-foreground">{plugin.license}</span>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">{plugin.version}</TableCell>
+                          <TableCell>{trustBadge(plugin)}</TableCell>
+                          <TableCell>
+                            {plugin.revoked_at ? (
+                              <Badge
+                                variant="destructive"
+                                className="font-normal"
+                                title={plugin.revoked_reason || tx("该版本已被撤销", "This version is revoked")}
+                              >
+                                {tx("已撤销", "Revoked")}
+                              </Badge>
+                            ) : (
+                              <Badge variant={plugin.enabled ? "default" : "secondary"} className="font-normal">
+                                {plugin.enabled ? tx("已启用", "Enabled") : tx("已禁用", "Disabled")}
+                              </Badge>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex max-w-[280px] flex-wrap gap-1">
+                              {manifestHosts(plugin).map((host) => (
+                                <Badge key={host} variant="outline" className="font-mono text-[10px] font-normal">
+                                  {host}
+                                </Badge>
+                              ))}
+                            </div>
+                          </TableCell>
+                          <TableCell className="max-w-[220px] truncate font-mono text-[10px] text-muted-foreground">
+                            {manifestURL(plugin)}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex justify-end gap-1">
+                              <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => openRun(plugin)}>
+                                <PlayIcon className="size-3.5" />
+                                {tx("运行", "Run")}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2"
+                                onClick={() => void openHistory(plugin)}
+                              >
+                                <HistoryIcon className="size-3.5" />
+                                {tx("记录", "History")}
+                              </Button>
+                              {requiredCredentialHeaders(plugin).length ? (
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  className="size-7"
+                                  title={tx("插件凭据", "Plugin credentials")}
+                                  onClick={() => void openCredentials(plugin)}
+                                >
+                                  <KeyRoundIcon className="size-3.5" />
+                                </Button>
+                              ) : null}
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2"
+                                onClick={() => void togglePlugin(plugin)}
+                                disabled={!!plugin.revoked_at}
+                              >
+                                <PowerIcon className={plugin.enabled ? "size-3.5 text-destructive" : "size-3.5"} />
+                                {plugin.enabled ? tx("禁用", "Disable") : tx("启用", "Enable")}
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="catalog" className="m-0 flex min-h-0 flex-1 flex-col">
@@ -1277,7 +1271,10 @@ export default function CollectionPluginsPage() {
                       <TableRow>
                         <TableCell colSpan={7} className="h-40 text-center text-muted-foreground">
                           {catalog.length === 0
-                            ? tx("还没有同步任何目录，请先添加注册源并同步索引。", "No catalog entries yet. Add a source and sync its index first.")
+                            ? tx(
+                                "还没有同步任何目录，请先添加注册源并同步索引。",
+                                "No catalog entries yet. Add a source and sync its index first.",
+                              )
                             : tx("当前筛选条件下没有条目", "No entries match this filter")}
                         </TableCell>
                       </TableRow>
@@ -1298,17 +1295,26 @@ export default function CollectionPluginsPage() {
                               ) : null}
                             </div>
                           </TableCell>
-                          <TableCell className="truncate text-xs">{entry.source_name || `#${entry.source_id}`}</TableCell>
+                          <TableCell className="truncate text-xs">
+                            {entry.source_name || `#${entry.source_id}`}
+                          </TableCell>
                           <TableCell>{trustBadge(entry)}</TableCell>
                           <TableCell>{catalogStatusBadge(entry.status)}</TableCell>
-                          <TableCell className="max-w-[180px] truncate font-mono text-[10px] text-muted-foreground" title={entry.manifest_sha256}>
+                          <TableCell
+                            className="max-w-[180px] truncate font-mono text-[10px] text-muted-foreground"
+                            title={entry.manifest_sha256}
+                          >
                             {entry.manifest_sha256.slice(0, 16)}…
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">{fmtTime(entry.updated_at)}</TableCell>
                           <TableCell>
                             <div className="flex justify-end gap-1">
                               <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => openReview(entry)}>
-                                {entry.status === "pending" ? <ShieldCheckIcon className="size-3.5" /> : <PencilIcon className="size-3.5" />}
+                                {entry.status === "pending" ? (
+                                  <ShieldCheckIcon className="size-3.5" />
+                                ) : (
+                                  <PencilIcon className="size-3.5" />
+                                )}
                                 {tx("审核", "Review")}
                               </Button>
                               <Button
@@ -1321,7 +1327,13 @@ export default function CollectionPluginsPage() {
                                 <DownloadIcon className="size-3.5" />
                                 {entry.status === "installed" ? tx("重装", "Reinstall") : tx("安装", "Install")}
                               </Button>
-                              <Button size="icon" variant="ghost" className="size-7" title={tx("撤销此版本", "Revoke this version")} onClick={() => openRevoke(entry)}>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-7"
+                                title={tx("撤销此版本", "Revoke this version")}
+                                onClick={() => openRevoke(entry)}
+                              >
                                 <BanIcon className="size-3.5" />
                               </Button>
                             </div>
@@ -1396,7 +1408,10 @@ export default function CollectionPluginsPage() {
                               <div className="flex items-center gap-2">
                                 <ServerIcon className="size-4 text-primary" />
                                 <span className="font-medium">{source.name}</span>
-                                <Badge variant={source.enabled ? "default" : "secondary"} className="text-[9px] font-normal">
+                                <Badge
+                                  variant={source.enabled ? "default" : "secondary"}
+                                  className="text-[9px] font-normal"
+                                >
                                   {source.enabled ? tx("启用", "Enabled") : tx("停用", "Disabled")}
                                 </Badge>
                               </div>
@@ -1404,7 +1419,9 @@ export default function CollectionPluginsPage() {
                           </TableCell>
                           <TableCell>
                             <div className="max-w-[420px] space-y-1 font-mono text-[10px] text-muted-foreground">
-                              <div className="truncate" title={source.index_url}>{source.index_url}</div>
+                              <div className="truncate" title={source.index_url}>
+                                {source.index_url}
+                              </div>
                               <div className="truncate" title={source.revocation_url}>
                                 {source.revocation_url || tx("未配置撤销地址", "No revocation URL")}
                               </div>
@@ -1412,7 +1429,9 @@ export default function CollectionPluginsPage() {
                           </TableCell>
                           <TableCell>
                             <div className="space-y-1">
-                              <div className="text-xs font-medium">{syncIntervalLabel(source.sync_interval_minutes)}</div>
+                              <div className="text-xs font-medium">
+                                {syncIntervalLabel(source.sync_interval_minutes)}
+                              </div>
                               <div className="text-[10px] text-muted-foreground">
                                 {source.enabled && source.sync_interval_minutes > 0
                                   ? tx(`下次 ${fmtTime(source.next_sync_at)}`, `Next ${fmtTime(source.next_sync_at)}`)
@@ -1422,16 +1441,31 @@ export default function CollectionPluginsPage() {
                           </TableCell>
                           <TableCell>
                             <div className="flex flex-wrap gap-1">
-                              {source.require_signature ? <Badge variant="outline" className="text-[9px] font-normal">{tx("强制签名", "Signed")}</Badge> : null}
-                              {source.auto_approve ? <Badge variant="outline" className="text-[9px] font-normal">{tx("自动批准签名条目", "Auto-approve signed")}</Badge> : null}
-                              {source.allow_http ? <Badge variant="destructive" className="text-[9px] font-normal">{tx("允许 HTTP", "HTTP")}</Badge> : null}
+                              {source.require_signature ? (
+                                <Badge variant="outline" className="text-[9px] font-normal">
+                                  {tx("强制签名", "Signed")}
+                                </Badge>
+                              ) : null}
+                              {source.auto_approve ? (
+                                <Badge variant="outline" className="text-[9px] font-normal">
+                                  {tx("自动批准签名条目", "Auto-approve signed")}
+                                </Badge>
+                              ) : null}
+                              {source.allow_http ? (
+                                <Badge variant="destructive" className="text-[9px] font-normal">
+                                  {tx("允许 HTTP", "HTTP")}
+                                </Badge>
+                              ) : null}
                             </div>
                           </TableCell>
                           <TableCell>
                             <div className="space-y-1">
                               <div className="flex items-center gap-1.5">
                                 {source.last_status === "success" ? (
-                                  <Badge variant="outline" className="border-emerald-500/40 text-[9px] font-normal text-emerald-600 dark:text-emerald-400">
+                                  <Badge
+                                    variant="outline"
+                                    className="border-emerald-500/40 text-[9px] font-normal text-emerald-600 dark:text-emerald-400"
+                                  >
                                     {tx("成功", "Success")}
                                   </Badge>
                                 ) : source.last_status === "failed" ? (
@@ -1448,12 +1482,18 @@ export default function CollectionPluginsPage() {
                                 </span>
                               </div>
                               {source.last_error ? (
-                                <div className="max-w-[260px] truncate text-[10px] text-destructive" title={source.last_error}>
+                                <div
+                                  className="max-w-[260px] truncate text-[10px] text-destructive"
+                                  title={source.last_error}
+                                >
                                   {source.last_error}
                                 </div>
                               ) : source.last_synced_at ? (
                                 <div className="text-[10px] text-muted-foreground">
-                                  {tx(`索引成功于 ${fmtTime(source.last_synced_at)}`, `Index synced ${fmtTime(source.last_synced_at)}`)}
+                                  {tx(
+                                    `索引成功于 ${fmtTime(source.last_synced_at)}`,
+                                    `Index synced ${fmtTime(source.last_synced_at)}`,
+                                  )}
                                 </div>
                               ) : null}
                             </div>
@@ -1467,7 +1507,9 @@ export default function CollectionPluginsPage() {
                                 onClick={() => void syncSource(source, "index")}
                                 disabled={syncingSource === source.id}
                               >
-                                <RefreshCwIcon className={syncingSource === source.id ? "size-3.5 animate-spin" : "size-3.5"} />
+                                <RefreshCwIcon
+                                  className={syncingSource === source.id ? "size-3.5 animate-spin" : "size-3.5"}
+                                />
                                 {tx("同步索引", "Sync index")}
                               </Button>
                               <Button
@@ -1480,10 +1522,22 @@ export default function CollectionPluginsPage() {
                                 <DownloadIcon className="size-3.5" />
                                 {tx("同步撤销", "Sync revocations")}
                               </Button>
-                              <Button size="icon" variant="ghost" className="size-7" title={tx("编辑", "Edit")} onClick={() => openSource(source)}>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-7"
+                                title={tx("编辑", "Edit")}
+                                onClick={() => openSource(source)}
+                              >
                                 <PencilIcon className="size-3.5" />
                               </Button>
-                              <Button size="icon" variant="ghost" className="size-7 text-destructive" title={tx("删除", "Delete")} onClick={() => void deleteSource(source)}>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-7 text-destructive"
+                                title={tx("删除", "Delete")}
+                                onClick={() => void deleteSource(source)}
+                              >
                                 <Trash2Icon className="size-3.5" />
                               </Button>
                             </div>
@@ -1557,7 +1611,10 @@ export default function CollectionPluginsPage() {
                           <TableCell>{severityBadge(item.severity)}</TableCell>
                           <TableCell className="max-w-[420px] text-xs">{item.reason}</TableCell>
                           <TableCell>
-                            <Badge variant={item.source_kind === "registry" ? "outline" : "secondary"} className="text-[9px] font-normal">
+                            <Badge
+                              variant={item.source_kind === "registry" ? "outline" : "secondary"}
+                              className="text-[9px] font-normal"
+                            >
                               {item.source_kind === "registry" ? tx("注册源", "Registry") : tx("本地", "Local")}
                             </Badge>
                           </TableCell>
@@ -1596,12 +1653,7 @@ export default function CollectionPluginsPage() {
                     className="hidden"
                     onChange={(event) => void chooseFile(event.target.files?.[0] ?? null)}
                   />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7"
-                    onClick={() => fileInput.current?.click()}
-                  >
+                  <Button size="sm" variant="outline" className="h-7" onClick={() => fileInput.current?.click()}>
                     <FileJsonIcon className="size-3.5" />
                     {tx("选择文件", "Choose file")}
                   </Button>
@@ -1611,7 +1663,9 @@ export default function CollectionPluginsPage() {
                 id="collector-manifest"
                 value={manifestText}
                 onChange={(event) => setManifestText(event.target.value)}
-                placeholder={'{\n  "schema": "suncrow.collector/v1",\n  "slug": "example-feed",\n  "name": "Example Feed",\n  ...\n}'}
+                placeholder={
+                  '{\n  "schema": "suncrow.collector/v1",\n  "slug": "example-feed",\n  "name": "Example Feed",\n  ...\n}'
+                }
                 className="min-h-[300px] flex-1 resize-none font-mono text-xs"
                 spellCheck={false}
               />
@@ -1656,7 +1710,8 @@ export default function CollectionPluginsPage() {
                     <NativeSelectOption value="">{tx("选择已登记密钥", "Choose a registered key")}</NativeSelectOption>
                     {keys.map((key) => (
                       <NativeSelectOption key={key.key_id} value={key.key_id}>
-                        {key.key_id}{key.label ? ` · ${key.label}` : ""}
+                        {key.key_id}
+                        {key.label ? ` · ${key.label}` : ""}
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
@@ -1772,9 +1827,15 @@ export default function CollectionPluginsPage() {
                 <div className="text-sm font-medium">{tx("运行结果", "Run result")}</div>
                 {result ? (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>{tx("目标", "Targets")} {result.targets}</span>
-                    <span>{tx("导入", "Imported")} {result.imported}</span>
-                    <span>{tx("跳过", "Skipped")} {result.skipped}</span>
+                    <span>
+                      {tx("目标", "Targets")} {result.targets}
+                    </span>
+                    <span>
+                      {tx("导入", "Imported")} {result.imported}
+                    </span>
+                    <span>
+                      {tx("跳过", "Skipped")} {result.skipped}
+                    </span>
                   </div>
                 ) : null}
               </div>
@@ -1835,7 +1896,10 @@ export default function CollectionPluginsPage() {
                     {result.errors?.length ? (
                       <div className="space-y-2">
                         {result.errors.map((error, index) => (
-                          <div key={index} className="rounded-md border border-destructive/30 bg-destructive/5 p-2 font-mono text-[11px] text-destructive">
+                          <div
+                            key={index}
+                            className="rounded-md border border-destructive/30 bg-destructive/5 p-2 font-mono text-[11px] text-destructive"
+                          >
                             {error}
                           </div>
                         ))}
@@ -1931,7 +1995,8 @@ export default function CollectionPluginsPage() {
           <DialogHeader>
             <DialogTitle>{tx("插件凭据", "Plugin credentials")}</DialogTitle>
             <DialogDescription>
-              {credentialTarget?.name} · {tx(
+              {credentialTarget?.name} ·{" "}
+              {tx(
                 "凭据只加密保存在服务端，接口和清单都不会返回明文。留空的字段保持原值。",
                 "Credentials are encrypted server-side and never returned in plaintext. Blank fields keep their current value.",
               )}
@@ -1944,10 +2009,15 @@ export default function CollectionPluginsPage() {
           ) : (
             <div className="space-y-4 py-1">
               <div className="rounded-lg border bg-muted/30 p-3">
-                <div className="mb-2 text-xs font-medium">{tx("清单请求的 Header", "Headers requested by the manifest")}</div>
+                <div className="mb-2 text-xs font-medium">
+                  {tx("清单请求的 Header", "Headers requested by the manifest")}
+                </div>
                 <div className="space-y-1.5">
                   {(credentialTarget ? requiredCredentialHeaders(credentialTarget) : []).map((credential) => (
-                    <div key={credential.header} className="flex items-center justify-between gap-3 font-mono text-[11px]">
+                    <div
+                      key={credential.header}
+                      className="flex items-center justify-between gap-3 font-mono text-[11px]"
+                    >
                       <span className="truncate">{credential.header}</span>
                       <span className="shrink-0 text-muted-foreground">
                         {credential.prefix ? `${JSON.stringify(credential.prefix)} + ` : ""}
@@ -1972,27 +2042,29 @@ export default function CollectionPluginsPage() {
                 )}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                {Object.keys(credentialValues).sort().map((name) => (
-                  <div key={name} className="space-y-2">
-                    <Label htmlFor={`credential-${name}`} className="font-mono text-xs">
-                      {name}
-                    </Label>
-                    <Input
-                      id={`credential-${name}`}
-                      type="password"
-                      autoComplete="new-password"
-                      value={credentialValues[name] ?? ""}
-                      onChange={(event) =>
-                        setCredentialValues((current) => ({ ...current, [name]: event.target.value }))
-                      }
-                      placeholder={
-                        credentialMeta?.fields.includes(name)
-                          ? tx("留空保持原值", "Leave blank to keep current value")
-                          : tx("输入凭据值", "Enter credential value")
-                      }
-                    />
-                  </div>
-                ))}
+                {Object.keys(credentialValues)
+                  .sort()
+                  .map((name) => (
+                    <div key={name} className="space-y-2">
+                      <Label htmlFor={`credential-${name}`} className="font-mono text-xs">
+                        {name}
+                      </Label>
+                      <Input
+                        id={`credential-${name}`}
+                        type="password"
+                        autoComplete="new-password"
+                        value={credentialValues[name] ?? ""}
+                        onChange={(event) =>
+                          setCredentialValues((current) => ({ ...current, [name]: event.target.value }))
+                        }
+                        placeholder={
+                          credentialMeta?.fields.includes(name)
+                            ? tx("留空保持原值", "Leave blank to keep current value")
+                            : tx("输入凭据值", "Enter credential value")
+                        }
+                      />
+                    </div>
+                  ))}
               </div>
               {Object.keys(credentialValues).length === 0 ? (
                 <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
@@ -2086,9 +2158,7 @@ export default function CollectionPluginsPage() {
                           <span className="text-[10px] text-muted-foreground">{fmtTime(key.created_at)}</span>
                         </div>
                         <div className="text-xs text-muted-foreground">{key.label || "—"}</div>
-                        <div className="break-all font-mono text-[10px] text-muted-foreground">
-                          {key.public_key}
-                        </div>
+                        <div className="break-all font-mono text-[10px] text-muted-foreground">{key.public_key}</div>
                       </div>
                     ))}
                   </div>
@@ -2111,7 +2181,9 @@ export default function CollectionPluginsPage() {
       <Dialog open={sourceOpen} onOpenChange={setSourceOpen}>
         <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>{editingSource ? tx("编辑注册源", "Edit registry source") : tx("新增注册源", "Add registry source")}</DialogTitle>
+            <DialogTitle>
+              {editingSource ? tx("编辑注册源", "Edit registry source") : tx("新增注册源", "Add registry source")}
+            </DialogTitle>
             <DialogDescription>
               {tx(
                 "注册源是管理员配置的签名索引。索引和撤销文档都必须由已登记的 Ed25519 公钥签名。",
@@ -2122,15 +2194,32 @@ export default function CollectionPluginsPage() {
           <div className="grid gap-4 py-1 sm:grid-cols-2">
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="source-name">{tx("名称", "Name")}</Label>
-              <Input id="source-name" value={sourceName} onChange={(event) => setSourceName(event.target.value)} placeholder={tx("内部采集器仓库", "Internal collector registry")} />
+              <Input
+                id="source-name"
+                value={sourceName}
+                onChange={(event) => setSourceName(event.target.value)}
+                placeholder={tx("内部采集器仓库", "Internal collector registry")}
+              />
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="source-index">{tx("索引地址", "Index URL")}</Label>
-              <Input id="source-index" value={sourceIndexURL} onChange={(event) => setSourceIndexURL(event.target.value)} placeholder="https://registry.example.com/collectors/index.json" className="font-mono text-xs" />
+              <Input
+                id="source-index"
+                value={sourceIndexURL}
+                onChange={(event) => setSourceIndexURL(event.target.value)}
+                placeholder="https://registry.example.com/collectors/index.json"
+                className="font-mono text-xs"
+              />
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="source-revocations">{tx("撤销地址（可选）", "Revocation URL (optional)")}</Label>
-              <Input id="source-revocations" value={sourceRevocationURL} onChange={(event) => setSourceRevocationURL(event.target.value)} placeholder="https://registry.example.com/collectors/revocations.json" className="font-mono text-xs" />
+              <Input
+                id="source-revocations"
+                value={sourceRevocationURL}
+                onChange={(event) => setSourceRevocationURL(event.target.value)}
+                placeholder="https://registry.example.com/collectors/revocations.json"
+                className="font-mono text-xs"
+              />
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="source-sync-interval">{tx("自动同步周期", "Automatic sync interval")}</Label>
@@ -2160,36 +2249,62 @@ export default function CollectionPluginsPage() {
               </p>
             </div>
             <label className="flex items-start gap-2 rounded-lg border p-3 text-xs">
-              <Checkbox checked={sourceRequireSignature} onCheckedChange={(checked) => setSourceRequireSignature(checked === true)} className="mt-0.5" />
+              <Checkbox
+                checked={sourceRequireSignature}
+                onCheckedChange={(checked) => setSourceRequireSignature(checked === true)}
+                className="mt-0.5"
+              />
               <span>
                 <span className="block font-medium">{tx("强制签名", "Require signature")}</span>
-                <span className="text-muted-foreground">{tx("索引、条目和撤销列表都必须验证签名。", "Verify the index, entries and revocation list.")}</span>
+                <span className="text-muted-foreground">
+                  {tx("索引、条目和撤销列表都必须验证签名。", "Verify the index, entries and revocation list.")}
+                </span>
               </span>
             </label>
             <label className="flex items-start gap-2 rounded-lg border p-3 text-xs">
-              <Checkbox checked={sourceAutoApprove} onCheckedChange={(checked) => setSourceAutoApprove(checked === true)} className="mt-0.5" />
+              <Checkbox
+                checked={sourceAutoApprove}
+                onCheckedChange={(checked) => setSourceAutoApprove(checked === true)}
+                className="mt-0.5"
+              />
               <span>
                 <span className="block font-medium">{tx("自动批准", "Auto-approve")}</span>
-                <span className="text-muted-foreground">{tx("仅当索引和条目均已签名时生效。", "Only applies when both the envelope and entry are signed.")}</span>
+                <span className="text-muted-foreground">
+                  {tx("仅当索引和条目均已签名时生效。", "Only applies when both the envelope and entry are signed.")}
+                </span>
               </span>
             </label>
             <label className="flex items-start gap-2 rounded-lg border p-3 text-xs">
-              <Checkbox checked={sourceAllowHTTP} onCheckedChange={(checked) => setSourceAllowHTTP(checked === true)} className="mt-0.5" />
+              <Checkbox
+                checked={sourceAllowHTTP}
+                onCheckedChange={(checked) => setSourceAllowHTTP(checked === true)}
+                className="mt-0.5"
+              />
               <span>
                 <span className="block font-medium">{tx("允许 HTTP", "Allow HTTP")}</span>
-                <span className="text-muted-foreground">{tx("仅建议用于隔离的内网测试源。", "Only for isolated internal test sources.")}</span>
+                <span className="text-muted-foreground">
+                  {tx("仅建议用于隔离的内网测试源。", "Only for isolated internal test sources.")}
+                </span>
               </span>
             </label>
             <label className="flex items-start gap-2 rounded-lg border p-3 text-xs">
-              <Checkbox checked={sourceEnabled} onCheckedChange={(checked) => setSourceEnabled(checked === true)} className="mt-0.5" />
+              <Checkbox
+                checked={sourceEnabled}
+                onCheckedChange={(checked) => setSourceEnabled(checked === true)}
+                className="mt-0.5"
+              />
               <span>
                 <span className="block font-medium">{tx("启用同步", "Enable syncing")}</span>
-                <span className="text-muted-foreground">{tx("停用后保留已有目录和撤销记录。", "Existing catalog and revocations remain when disabled.")}</span>
+                <span className="text-muted-foreground">
+                  {tx("停用后保留已有目录和撤销记录。", "Existing catalog and revocations remain when disabled.")}
+                </span>
               </span>
             </label>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setSourceOpen(false)}>{tx("取消", "Cancel")}</Button>
+            <Button variant="outline" onClick={() => setSourceOpen(false)}>
+              {tx("取消", "Cancel")}
+            </Button>
             <Button onClick={() => void saveSource()} disabled={savingSource}>
               <ServerIcon className="size-4" />
               {savingSource ? tx("保存中…", "Saving…") : tx("保存", "Save")}
@@ -2208,13 +2323,28 @@ export default function CollectionPluginsPage() {
           </DialogHeader>
           <div className="space-y-4 py-1">
             <div className="grid gap-2 rounded-lg border bg-muted/30 p-3 text-xs sm:grid-cols-2">
-              <div><span className="text-muted-foreground">{tx("来源", "Source")}: </span>{reviewEntry?.source_name || "—"}</div>
-              <div><span className="text-muted-foreground">{tx("信任", "Trust")}: </span>{reviewEntry?.trust || "—"}</div>
-              <div className="sm:col-span-2 break-all font-mono text-[10px]"><span className="text-muted-foreground">{tx("摘要", "Digest")}: </span>{reviewEntry?.manifest_sha256 || "—"}</div>
+              <div>
+                <span className="text-muted-foreground">{tx("来源", "Source")}: </span>
+                {reviewEntry?.source_name || "—"}
+              </div>
+              <div>
+                <span className="text-muted-foreground">{tx("信任", "Trust")}: </span>
+                {reviewEntry?.trust || "—"}
+              </div>
+              <div className="sm:col-span-2 break-all font-mono text-[10px]">
+                <span className="text-muted-foreground">{tx("摘要", "Digest")}: </span>
+                {reviewEntry?.manifest_sha256 || "—"}
+              </div>
             </div>
             <div className="space-y-2">
               <Label htmlFor="review-note">{tx("审核备注", "Review note")}</Label>
-              <Textarea id="review-note" value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} className="min-h-24 resize-none" placeholder={tx("记录批准或拒绝的原因", "Record why this entry is approved or rejected")} />
+              <Textarea
+                id="review-note"
+                value={reviewNote}
+                onChange={(event) => setReviewNote(event.target.value)}
+                className="min-h-24 resize-none"
+                placeholder={tx("记录批准或拒绝的原因", "Record why this entry is approved or rejected")}
+              />
             </div>
           </div>
           <DialogFooter className="gap-2">
@@ -2246,15 +2376,26 @@ export default function CollectionPluginsPage() {
               )}
             </div>
             <label className="flex items-start gap-2 rounded-lg border p-3 text-xs">
-              <Checkbox checked={installEnable} onCheckedChange={(checked) => setInstallEnable(checked === true)} className="mt-0.5" />
+              <Checkbox
+                checked={installEnable}
+                onCheckedChange={(checked) => setInstallEnable(checked === true)}
+                className="mt-0.5"
+              />
               <span>
                 <span className="block font-medium">{tx("安装后立即启用", "Enable after install")}</span>
-                <span className="text-muted-foreground">{tx("同一 Slug 的其他已启用版本会被自动禁用。", "Other enabled versions of the same slug will be disabled.")}</span>
+                <span className="text-muted-foreground">
+                  {tx(
+                    "同一 Slug 的其他已启用版本会被自动禁用。",
+                    "Other enabled versions of the same slug will be disabled.",
+                  )}
+                </span>
               </span>
             </label>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setInstallEntry(null)}>{tx("取消", "Cancel")}</Button>
+            <Button variant="outline" onClick={() => setInstallEntry(null)}>
+              {tx("取消", "Cancel")}
+            </Button>
             <Button onClick={() => void installCatalog()} disabled={installing}>
               <DownloadIcon className="size-4" />
               {installing ? tx("安装中…", "Installing…") : tx("安装", "Install")}
@@ -2277,15 +2418,32 @@ export default function CollectionPluginsPage() {
           <div className="grid gap-4 py-1 sm:grid-cols-2">
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="revoke-slug">Slug</Label>
-              <Input id="revoke-slug" value={revokeSlug} onChange={(event) => setRevokeSlug(event.target.value)} className="font-mono text-xs" placeholder="example-feed" />
+              <Input
+                id="revoke-slug"
+                value={revokeSlug}
+                onChange={(event) => setRevokeSlug(event.target.value)}
+                className="font-mono text-xs"
+                placeholder="example-feed"
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="revoke-version">{tx("版本（可选）", "Version (optional)")}</Label>
-              <Input id="revoke-version" value={revokeVersion} onChange={(event) => setRevokeVersion(event.target.value)} className="font-mono text-xs" placeholder="1.2.3" />
+              <Input
+                id="revoke-version"
+                value={revokeVersion}
+                onChange={(event) => setRevokeVersion(event.target.value)}
+                className="font-mono text-xs"
+                placeholder="1.2.3"
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="revoke-severity">{tx("严重性", "Severity")}</Label>
-              <NativeSelect id="revoke-severity" value={revokeSeverity} onChange={(event) => setRevokeSeverity(event.target.value)} className="w-full">
+              <NativeSelect
+                id="revoke-severity"
+                value={revokeSeverity}
+                onChange={(event) => setRevokeSeverity(event.target.value)}
+                className="w-full"
+              >
                 <NativeSelectOption value="critical">Critical</NativeSelectOption>
                 <NativeSelectOption value="high">High</NativeSelectOption>
                 <NativeSelectOption value="medium">Medium</NativeSelectOption>
@@ -2294,15 +2452,29 @@ export default function CollectionPluginsPage() {
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="revoke-digest">{tx("清单摘要（可选）", "Manifest digest (optional)")}</Label>
-              <Input id="revoke-digest" value={revokeDigest} onChange={(event) => setRevokeDigest(event.target.value)} className="font-mono text-[11px]" placeholder="64 hex characters" />
+              <Input
+                id="revoke-digest"
+                value={revokeDigest}
+                onChange={(event) => setRevokeDigest(event.target.value)}
+                className="font-mono text-[11px]"
+                placeholder="64 hex characters"
+              />
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="revoke-reason">{tx("原因", "Reason")}</Label>
-              <Textarea id="revoke-reason" value={revokeReason} onChange={(event) => setRevokeReason(event.target.value)} className="min-h-20 resize-none" placeholder={tx("说明为什么必须立即停止该版本", "Explain why this version must stop immediately")} />
+              <Textarea
+                id="revoke-reason"
+                value={revokeReason}
+                onChange={(event) => setRevokeReason(event.target.value)}
+                className="min-h-20 resize-none"
+                placeholder={tx("说明为什么必须立即停止该版本", "Explain why this version must stop immediately")}
+              />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRevokeOpen(false)}>{tx("取消", "Cancel")}</Button>
+            <Button variant="outline" onClick={() => setRevokeOpen(false)}>
+              {tx("取消", "Cancel")}
+            </Button>
             <Button variant="destructive" onClick={() => void submitRevoke()} disabled={revoking}>
               <BanIcon className="size-4" />
               {revoking ? tx("提交中…", "Submitting…") : tx("确认撤销", "Revoke")}

@@ -93,7 +93,7 @@ const ROLE_OPTIONS = [
     description: "Provides a controlled outbound path. Windows Server 2016+ only needs one exe.",
     icon: WaypointsIcon,
   },
-];
+] as const;
 
 function defaultProxyNodeName(mode: "worker" | "tunnel") {
   const now = new Date();

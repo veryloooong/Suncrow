@@ -48,6 +48,14 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 var migrationNameRE = regexp.MustCompile(`^([0-9]{4})_[a-z0-9_]+\.sql$`)
 
+// Reserved versions were withdrawn before shipping and must not be reused.
+// Existing installations can already record higher versions, so the sequence
+// permits omitting only these known numbers.
+var reservedMigrationVersions = map[int]string{
+	110: "withdrawn runner certificate rotation migration",
+	111: "withdrawn migration number retained to keep shipped versions stable",
+}
+
 type migration struct {
 	version  int
 	name     string // file name, e.g. 0001_llm_records.sql

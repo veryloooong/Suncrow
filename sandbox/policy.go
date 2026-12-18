@@ -127,11 +127,15 @@ func (l *EgressLogger) Log(e EgressLogEntry) {
 const egressScopeHint = " (approve target in Task Scope; target-gate approval only clears the tool gate and does not widen worker egress)"
 
 type EgressPolicy struct {
-	TaskID   string
-	Domains  []string
-	CIDRs    []netip.Prefix
-	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
-	Dialer   func(ctx context.Context, network, addr string) (net.Conn, error)
+	TaskID  string
+	Domains []string
+	CIDRs   []netip.Prefix
+	// DenyDomains/DenyCIDRs come from operator deny/block rules. Deny always
+	// takes precedence over the allowlists above.
+	DenyDomains []string
+	DenyCIDRs   []netip.Prefix
+	Resolver    func(ctx context.Context, host string) ([]netip.Addr, error)
+	Dialer      func(ctx context.Context, network, addr string) (net.Conn, error)
 	// DialVia replaces the direct dial when a task egress is carried by an
 	// agent-to-agent pivot. It receives the unresolved host so the next hop can
 	// resolve it with its own DNS and return the address it actually used.
@@ -144,6 +148,14 @@ type EgressPolicy struct {
 
 // NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
 func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogger) (*EgressPolicy, error) {
+	return NewEgressPolicyWithDeny(taskID, domains, cidrs, nil, nil, logger)
+}
+
+// NewEgressPolicyWithDeny is NewEgressPolicy plus operator deny rules. Unlike
+// allow entries (which are best-effort filtered by the panel's free-text
+// fields), an invalid deny entry is returned as an error: a rule the operator
+// meant to block must never silently widen egress.
+func NewEgressPolicyWithDeny(taskID string, domains, cidrs, denyDomains, denyCIDRs []string, logger *EgressLogger) (*EgressPolicy, error) {
 	p := &EgressPolicy{
 		TaskID: taskID,
 		Logger: logger,
@@ -177,6 +189,39 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 			p.CIDRs = append(p.CIDRs, netip.PrefixFrom(addr, addr.BitLen()))
 		}
 	}
+	for _, raw := range denyDomains {
+		d := strings.ToLower(strings.TrimSpace(raw))
+		d = strings.TrimPrefix(d, "*.")
+		d = strings.TrimPrefix(d, ".")
+		d = strings.TrimSuffix(d, ".")
+		if d == "" {
+			return nil, fmt.Errorf("invalid empty deny domain %q", raw)
+		}
+		if _, ok := canonScopeDomain(d); !ok {
+			return nil, fmt.Errorf("invalid deny domain %q", raw)
+		}
+		p.DenyDomains = append(p.DenyDomains, d)
+	}
+	for _, raw := range denyCIDRs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil, fmt.Errorf("invalid empty deny CIDR")
+		}
+		if strings.Contains(raw, "/") {
+			pfx, err := netip.ParsePrefix(raw)
+			if err != nil {
+				return nil, fmt.Errorf("invalid deny CIDR %q: %w", raw, err)
+			}
+			p.DenyCIDRs = append(p.DenyCIDRs, pfx.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(raw)
+		if err != nil || addr.Zone() != "" {
+			return nil, fmt.Errorf("invalid deny IP %q", raw)
+		}
+		addr = addr.Unmap()
+		p.DenyCIDRs = append(p.DenyCIDRs, netip.PrefixFrom(addr, addr.BitLen()))
+	}
 	return p, nil
 }
 
@@ -197,6 +242,11 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	if h == "" {
 		return false
 	}
+	for _, suffix := range p.DenyDomains {
+		if h == suffix || strings.HasSuffix(h, "."+suffix) {
+			return false
+		}
+	}
 	for _, suffix := range p.Domains {
 		if h == suffix || strings.HasSuffix(h, "."+suffix) {
 			return true
@@ -215,9 +265,38 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	return false
 }
 
+func (p *EgressPolicy) inDenyCIDR(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, pfx := range p.DenyCIDRs {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostDenied reports whether the operator deny rules cover this hostname or
+// literal IP, independent of the allowlists.
+func (p *EgressPolicy) hostDenied(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return p.inDenyCIDR(addr)
+	}
+	for _, suffix := range p.DenyDomains {
+		if h == suffix || strings.HasSuffix(h, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	if p.inNever(addr) {
+	if p.inNever(addr) || p.inDenyCIDR(addr) {
 		return false
 	}
 	if nat64WKP.Contains(addr) {
@@ -241,6 +320,9 @@ func (p *EgressPolicy) AllowsHost(host string) bool {
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
+		return false
+	}
+	if p.hostDenied(h) {
 		return false
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
@@ -324,7 +406,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		if p.ipInScopeCIDR(addr) {
 			return addr, nil
 		}
-		if isDefaultDeniedAddr(addr) || p.inNever(addr) {
+		if isDefaultDeniedAddr(addr) || p.inNever(addr) || p.inDenyCIDR(addr) {
 			continue
 		}
 		return addr, nil
@@ -355,7 +437,7 @@ func (p *EgressPolicy) AllowsResolvedTarget(host string, resolved netip.Addr) bo
 	if p.ipInScopeCIDR(resolved) {
 		return true
 	}
-	return !isDefaultDeniedAddr(resolved) && !p.inNever(resolved)
+	return !isDefaultDeniedAddr(resolved) && !p.inNever(resolved) && !p.inDenyCIDR(resolved)
 }
 
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
@@ -498,7 +580,7 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	}
 	for _, addr := range addrs {
 		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) && (isDefaultDeniedAddr(addr) || p.inNever(addr)) {
+		if !p.ipInScopeCIDR(addr) && (isDefaultDeniedAddr(addr) || p.inNever(addr) || p.inDenyCIDR(addr)) {
 			return fmt.Errorf("egress denied: %q resolved to disallowed/private/IPv6 address %s", host, addr)
 		}
 	}

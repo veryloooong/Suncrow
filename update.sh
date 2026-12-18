@@ -335,9 +335,7 @@ scan_node_db_status(){
 prepare_scan_work_root(){
   local root
   root="$(env_value SUNCROW_SCAN_WORK_ROOT /var/lib/suncrow/scan-work)"
-  case "$root" in
-    "~/"*) root="$HOME/${root#~/}" ;;
-  esac
+  root="${root/#\~/$HOME}"
   mkdir -p "$root" 2>/dev/null || true
   if [ ! -d "$root" ]; then
     warn "scan work root is missing: $root"

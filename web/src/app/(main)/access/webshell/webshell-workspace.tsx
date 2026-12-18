@@ -21,8 +21,8 @@ import { AccessActionResult } from "@/components/access/access-action-result";
 import { AccessActionTimeline } from "@/components/access/access-action-timeline";
 import { AccessNetworkPathBadge, AccessStatusBadge } from "@/components/access/access-badges";
 import { AccessContextBar } from "@/components/access/access-context-bar";
-import { AccessEvidencePanel } from "@/components/access/access-evidence-panel";
 import { AccessEmptyState } from "@/components/access/access-empty";
+import { AccessEvidencePanel } from "@/components/access/access-evidence-panel";
 import { AccessFileBrowser } from "@/components/access/access-file-browser";
 import { WebShellConnectionDialog } from "@/components/access/webshell-connection-dialog";
 import { PageHeader } from "@/components/page-header";
@@ -53,8 +53,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useAccessStatus } from "@/hooks/use-access-status";
 import { useAccessEvents } from "@/hooks/use-access-events";
+import { useAccessStatus } from "@/hooks/use-access-status";
 import { useDebouncedQueryParam } from "@/hooks/use-debounced-query-param";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
@@ -232,11 +232,7 @@ export function WebShellWorkspace() {
   }, [load, loadActions]);
 
   useAccessEvents(companyId, Boolean(status?.enabled), (event) => {
-    if (
-      !event.postex_session_id ||
-      !selectedSession ||
-      event.postex_session_id === selectedSession.id
-    ) {
+    if (!event.postex_session_id || !selectedSession || event.postex_session_id === selectedSession.id) {
       refreshFromEvent();
     }
   });
@@ -271,9 +267,7 @@ export function WebShellWorkspace() {
   }, [createParam, can, status?.enabled, setCreateParam]);
 
   const onSubmitted = async (accepted: AccessActionAccepted) => {
-    toast.success(
-      accepted.status === "awaiting_approval" ? t("Action submitted for approval.") : t("Action queued."),
-    );
+    toast.success(accepted.status === "awaiting_approval" ? t("Action submitted for approval.") : t("Action queued."));
     try {
       const action = await api.accessAction(accepted.action_id);
       setActiveAction(action);

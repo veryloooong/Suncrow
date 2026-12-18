@@ -74,7 +74,7 @@ type ScheduleMode = "interval" | "daily" | "weekly" | "monthly" | "custom";
 const INTERVAL_HOURS = ["1", "2", "3", "4", "6", "8", "12"];
 const MINUTE_STEPS = ["0", "15", "30", "45"];
 const WEEKDAYS = ["0", "1", "2", "3", "4", "5", "6"];
-const WEEKDAY_KEYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WEEKDAY_KEYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 const MONTH_DAYS = Array.from({ length: 31 }, (_, i) => String(i + 1));
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
 const MINUTES_OF_HOUR = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
@@ -197,15 +197,14 @@ function overlapPolicyLabel(policy: ScanSchedule["overlap_policy"]): string {
   return policy === "queue_one" ? t("Queue one") : t("Skip while running");
 }
 
-const RUN_STATE_META: Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> =
-  {
-    fired: { label: "Fired", variant: "default" },
-    manual: { label: "Manual run", variant: "outline" },
-    skipped_overlap: { label: "Skipped · overlap", variant: "secondary" },
-    skipped_missed: { label: "Skipped · missed", variant: "secondary" },
-    blocked_scope: { label: "Blocked · scope", variant: "destructive" },
-    failed: { label: "Failed", variant: "destructive" },
-  };
+const RUN_STATE_META = {
+  fired: { label: "Fired", variant: "default" },
+  manual: { label: "Manual run", variant: "outline" },
+  skipped_overlap: { label: "Skipped · overlap", variant: "secondary" },
+  skipped_missed: { label: "Skipped · missed", variant: "secondary" },
+  blocked_scope: { label: "Blocked · scope", variant: "destructive" },
+  failed: { label: "Failed", variant: "destructive" },
+} as const satisfies Record<string, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }>;
 
 export default function ScanSchedulesPage() {
   const router = useRouter();

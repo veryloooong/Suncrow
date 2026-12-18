@@ -177,6 +177,7 @@ type RankedValue = { value: string; count: number; icon?: string };
 function FacetFavicon({ url, selected }: { url?: string; selected: boolean }) {
   const { src, failed, loading } = useAssetFavicon(url);
   const [broken, setBroken] = React.useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset the broken state when the favicon URL changes.
   React.useEffect(() => setBroken(false), [src]);
 
   if (src && !broken) {

@@ -47,13 +47,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 <picture className="block size-[34px] shrink-0 group-data-[collapsible=icon]:size-6">
                   <source srcSet="/logo.svg" type="image/svg+xml" />
                   <source srcSet="/logo.webp" type="image/webp" />
-                  <img
-                    src="/logo.png"
-                    alt="Suncrow"
-                    width={34}
-                    height={34}
-                    className="size-full object-contain"
-                  />
+                  <img src="/logo.png" alt="Suncrow" width={34} height={34} className="size-full object-contain" />
                 </picture>
                 <span className="grid min-w-0 leading-none group-data-[collapsible=icon]:hidden">
                   <span className="truncate font-semibold text-[15px] tracking-[-0.02em]">{APP_CONFIG.name}</span>

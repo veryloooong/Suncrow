@@ -5,6 +5,7 @@ export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | 
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskCategoryMode = "auto" | "manual" | "none";
 export type TaskCategorySource = "auto" | "manual" | "agent" | "uncategorized";
+export type TaskMode = "goal" | "coverage" | "triage";
 
 export interface Task {
   id: string;
@@ -21,6 +22,7 @@ export interface Task {
   description: string;
   goal: string;
   status: TaskStatus;
+  task_mode?: TaskMode; // goal (default), coverage completion gate, or restricted finding triage
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished
@@ -324,6 +326,21 @@ export interface Asset {
   task_source_node_id?: number;
   quality?: "ok" | "suspicious";
   quality_reason?: string;
+  /** Task-independent entry priority summary attached by the asset list API. */
+  priority?: AssetPrioritySummary | null;
+}
+
+export interface AssetPrioritySummary {
+  score_id: number;
+  entry_kind?: string;
+  entry_key?: string;
+  priority_score: number | null;
+  priority_band: "critical" | "high" | "normal" | "low" | "insufficient_data" | string;
+  score_status: string;
+  profile_completeness?: number | null;
+  entry_count: number;
+  scored_at?: string | null;
+  evidence_updated_at?: string | null;
 }
 
 export interface AssetPriorityEntry {
@@ -459,6 +476,7 @@ export interface AssetServiceDetail {
   banner?: string;
   os?: string;
   extra?: Record<string, unknown>;
+  source?: string;
   first_seen: string;
   last_seen: string;
 }
@@ -835,6 +853,20 @@ export interface AssetHealth {
   screenshot_artifacts: number;
   screenshot_zero_bytes: number;
   screenshot_bytes: number;
+  structured_total: number;
+  structured_covered: number;
+  http_detail_total: number;
+  http_detail_covered: number;
+  dns_total: number;
+  dns_covered: number;
+  certificate_total: number;
+  certificate_covered: number;
+  service_total: number;
+  service_covered: number;
+  identity_total: number;
+  identity_covered: number;
+  relationship_total: number;
+  relationship_covered: number;
 }
 
 export interface AssetFacetValue {
@@ -909,6 +941,9 @@ export interface TaskAssetScopeMutation {
 }
 
 // ---- Asset coverage graph (per task) ----
+// Gap kinds mirror the backend db.Gap* constants for the coverage ledger.
+export type TaskCoverageGapKind = "needs_follow_up" | "unrecorded_risk_class" | "missing_evidence" | "missing_reason";
+
 // One node of the force-directed "asset coverage graph". key is unique: asset="a:<id>",
 // company="c:<id>", root domain without an asset row="r:<domain>". in_scope=false nodes are grey context nodes used only for connecting.
 export interface CoverageGraphNode {
@@ -1408,6 +1443,7 @@ export interface Finding {
   report?: string; // detailed report (Markdown); returned only by the detail endpoint, empty in lists
   report_zh?: string; // cached Chinese translation of report; detail endpoint only
   duplicate_of?: string; // canonical finding id when this row repeats an existing issue
+  finding_case_id?: string; // semantic finding case this finding currently belongs to
   intent_id?: string;
   param_id?: string;
   task_id?: string;
@@ -1417,6 +1453,58 @@ export interface Finding {
   assets?: FindingAsset[];
   asset_refs?: AssetRefSummary[]; // cross-plane references (intranet/cloud), external assets remain in assets
   ts: string;
+}
+
+export type FindingCaseState = "active" | "dissolved";
+export type FindingCaseDecision = "merged" | "independent";
+
+export interface FindingCaseMember {
+  finding_id: number;
+  vulnclass: string;
+  name: string;
+  severity: Severity;
+  summary: string;
+  status: FindingStatus;
+  verification_status?: VerificationStatus;
+  added_by: string;
+  added_at: string;
+}
+
+export interface FindingCaseEvent {
+  id: number;
+  case_id: number;
+  event_type: string;
+  actor: string;
+  detail?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface FindingCaseReview {
+  id: number;
+  case_id: number;
+  finding_id: number;
+  decision: FindingCaseDecision;
+  reason: string;
+  root_cause_evidence: string;
+  reviewer: string;
+  created_at: string;
+}
+
+export interface FindingCase {
+  id: number;
+  task_id: number;
+  title: string;
+  summary: string;
+  severity: Severity | "";
+  report: string;
+  report_version: number;
+  state: FindingCaseState;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  members?: FindingCaseMember[];
+  events?: FindingCaseEvent[];
+  reviews?: FindingCaseReview[];
 }
 
 // FindingsPage is the server-side paginated response of the findings list.
@@ -3672,7 +3760,7 @@ export interface ScanScheduleRun {
   id: number;
   schedule_id: number;
   scheduled_for: string;
-  state: "fired" | "skipped_overlap" | "skipped_missed" | "blocked_scope" | "failed";
+  state: "fired" | "manual" | "skipped_overlap" | "skipped_missed" | "blocked_scope" | "failed";
   job_id?: number;
   reason: string;
   created_at: string;

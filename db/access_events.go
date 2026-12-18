@@ -9,21 +9,21 @@ import (
 )
 
 type AccessEvent struct {
-	ID               int64           `json:"id"`
-	OccurredAt       time.Time       `json:"occurred_at"`
-	ActorType        string          `json:"actor_type"`
-	ActorID          string          `json:"actor_id,omitempty"`
-	CompanyID        *int64          `json:"company_id,omitempty"`
-	AssetID          *int64          `json:"asset_id,omitempty"`
-	PostexSessionID  *int64          `json:"postex_session_id,omitempty"`
-	PostexActionID   *int64          `json:"postex_action_id,omitempty"`
-	ApprovalID       *int64          `json:"approval_id,omitempty"`
-	Action           string          `json:"action"`
-	Target           string          `json:"target,omitempty"`
-	Before           json.RawMessage `json:"before,omitempty"`
-	After            json.RawMessage `json:"after,omitempty"`
-	NetworkPath      string          `json:"network_path,omitempty"`
-	RiskTier         string          `json:"risk_tier,omitempty"`
+	ID              int64           `json:"id"`
+	OccurredAt      time.Time       `json:"occurred_at"`
+	ActorType       string          `json:"actor_type"`
+	ActorID         string          `json:"actor_id,omitempty"`
+	CompanyID       *int64          `json:"company_id,omitempty"`
+	AssetID         *int64          `json:"asset_id,omitempty"`
+	PostexSessionID *int64          `json:"postex_session_id,omitempty"`
+	PostexActionID  *int64          `json:"postex_action_id,omitempty"`
+	ApprovalID      *int64          `json:"approval_id,omitempty"`
+	Action          string          `json:"action"`
+	Target          string          `json:"target,omitempty"`
+	Before          json.RawMessage `json:"before,omitempty"`
+	After           json.RawMessage `json:"after,omitempty"`
+	NetworkPath     string          `json:"network_path,omitempty"`
+	RiskTier        string          `json:"risk_tier,omitempty"`
 }
 
 // ListAccessEvents tails the shared audit sequence. after <= 0 starts at the
@@ -93,4 +93,3 @@ ORDER BY id LIMIT $`+strconv.Itoa(len(args)), args...)
 	}
 	return out, next, rows.Err()
 }
-

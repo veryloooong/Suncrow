@@ -47,8 +47,10 @@ func (c *verifyTestClient) Exec(ctx context.Context, taskID string, req sandbox.
 
 type verifyTestFS struct{ files map[string][]byte }
 
-func (f *verifyTestFS) Stat(context.Context, string) (fs.FileInfo, error)   { return nil, fs.ErrNotExist }
-func (f *verifyTestFS) Lstat(context.Context, string) (fs.FileInfo, error)  { return nil, fs.ErrNotExist }
+func (f *verifyTestFS) Stat(context.Context, string) (fs.FileInfo, error) { return nil, fs.ErrNotExist }
+func (f *verifyTestFS) Lstat(context.Context, string) (fs.FileInfo, error) {
+	return nil, fs.ErrNotExist
+}
 func (f *verifyTestFS) ReadDir(context.Context, string) ([]fs.DirEntry, error) {
 	return nil, fs.ErrNotExist
 }

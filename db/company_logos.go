@@ -83,6 +83,7 @@ FROM (
            2, 2, s.id
     FROM company_scope s
     WHERE s.company_id = $1
+      AND s.approved_by_operator
       AND s.kind = 'domain'
       AND COALESCE(s.domain, '') <> ''
 ) candidates

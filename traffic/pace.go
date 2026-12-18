@@ -25,6 +25,8 @@ const paceWaitMax = 30 * time.Second
 // (egress.PaceUser), the client connection is marked; every request on it,
 // including those inside its tunnel, is then paced by the current noise
 // profile before it goes upstream. Unmarked connections are not paced here.
+// A signed task attribution credential is verified and remembered for the
+// connection; inner requests and the flow's recording inherit it.
 // A plain-HTTP request for another host than the client connection's upstream
 // connection is sent on a connection of its own (otherUpstream).
 func (s *sink) Requestheaders(f *mproxy.Flow) {
@@ -32,12 +34,21 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	id := f.ConnContext.ClientConn.Id
-	if egress.IsPaceMarker(f.Request.Header.Get("Proxy-Authorization")) {
+	auth := f.Request.Header.Get("Proxy-Authorization")
+	if s.t != nil {
+		if taskID := s.t.verifyTaskAttribution(auth); taskID != "" {
+			s.t.connTasks.Store(id, taskID)
+		}
+	}
+	if egress.IsPaceMarker(auth) {
 		s.paced.Store(id, struct{}{})
 	}
 	f.Request.Header.Del("Proxy-Authorization")
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		return
+	}
+	if s.t != nil {
+		s.t.rememberFlowTask(f)
 	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
@@ -74,6 +85,9 @@ func otherUpstream(f *mproxy.Flow) bool {
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
 	if c != nil {
 		s.paced.Delete(c.Id)
+		if s.t != nil {
+			s.t.connTasks.Delete(c.Id)
+		}
 	}
 	if s.t != nil {
 		s.t.snaps.requestSweep()

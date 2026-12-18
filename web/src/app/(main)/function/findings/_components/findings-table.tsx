@@ -396,6 +396,9 @@ export function FindingsTable({
                       {f.duplicate_of && (
                         <Badge variant="secondary">{t("Duplicate of #{id}", { id: f.duplicate_of })}</Badge>
                       )}
+                      {f.finding_case_id && (
+                        <Badge variant="secondary">{t("Case #{id}", { id: f.finding_case_id })}</Badge>
+                      )}
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>
                       <VerificationBadge finding={f} />
                     </div>

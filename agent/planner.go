@@ -51,6 +51,12 @@ type Planner struct {
 	// with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
+	// passiveSignals supplies deterministic leads from already-recorded traffic
+	// for declared scope hosts. seenSignals tracks which leads were shown per
+	// task so only new or severity-escalated leads reach the planner each round.
+	passiveSignals func(int64) []PassiveSignalSummary
+	signalMu       sync.Mutex
+	seenSignals    map[int64]map[string]int
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -602,6 +608,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// runs in a detached goroutine so it never adds latency to this round.
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
+	tsx.SetOperatorText(rootGoal, rootDesc)
 	tsx.SetFindingRecorder(p.findingRecorder)
 	tsx.SetTriageClient(p.triage)
 	// The host's finding recorder owns the live capture; prove_goal checks bound
@@ -609,12 +616,16 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if c, ok := p.findingRecorder.(TrafficCaptureChecker); ok {
 		tsx.SetTrafficProofChecker(c.TrafficExists)
 	}
+	if c, ok := p.findingRecorder.(TaskTrafficCaptureChecker); ok {
+		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
+	}
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
+	tsx.SetTaskMode(resolveTaskMode(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
 	if origin, _ := ts.OriginFactID(); origin > 0 {
@@ -623,7 +634,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultToolsForTask(ctx, p.workDir, taskID)...)
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), TaskMode: tsx.TaskMode()})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
 	// The key situation (just-finished intents + the pre-fetched full graph) goes into
@@ -635,6 +646,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
 	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
+	passiveBlock, shownPassive := p.passiveSignalsBlock(taskID, env)
+	situational += passiveBlock
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating
@@ -689,8 +702,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
 		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               append(proxyEnv(p.proxyAddr, p.proxyCACert), taskEnv(taskID)), // Bash subcommands go through the proxy + trust its CA by default
-		WorkingDir:            taskDir,                                                       // the main run directory <workDir>/tasks/<taskID>/main
+		BashEnv:               append(proxyEnvForTask(p.proxyAddr, p.proxyCACert, taskID), taskEnv(taskID)), // Bash subcommands go through the proxy + trust its CA by default
+		WorkingDir:            taskDir,                                                                      // the main run directory <workDir>/tasks/<taskID>/main
 		ToolOutputDir:         TaskToolOutputDir(p.workDir, taskID, taskDir),
 		MaxTurns:              p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
 		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it
@@ -766,6 +779,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		})
 	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
+	}
+	if err == nil {
+		p.markPassiveSignalsSeen(taskID, shownPassive)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }

@@ -36,13 +36,7 @@ function formatTime(value?: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-export function AccessEvidencePanel({
-  session,
-  refreshKey,
-}: {
-  session: PostexSession;
-  refreshKey?: number;
-}) {
+export function AccessEvidencePanel({ session, refreshKey }: { session: PostexSession; refreshKey?: number }) {
   const [artifacts, setArtifacts] = React.useState<PostexArtifact[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [linking, setLinking] = React.useState<PostexArtifact | null>(null);
@@ -63,6 +57,7 @@ export function AccessEvidencePanel({
     }
   }, [session.id]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey explicitly triggers an evidence reload.
   React.useEffect(() => {
     void load();
   }, [load, refreshKey]);

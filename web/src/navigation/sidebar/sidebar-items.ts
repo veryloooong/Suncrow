@@ -39,7 +39,7 @@ import {
   Wrench,
 } from "lucide-react";
 
-import { locale, t } from "@/i18n";
+import { t } from "@/i18n";
 
 export type NavBadge = "new" | "soon";
 
@@ -123,7 +123,7 @@ export const sidebarItems: NavGroup[] = [
           { id: "scan-page-monitors", title: t("Page monitors"), url: "/scan/page-monitors", icon: FileDiff },
           {
             id: "scan-collectors",
-            title: locale === "zh-CN" ? "采集插件" : "Collector plugins",
+            title: t("Collector plugins"),
             url: "/scan/collectors",
             icon: Puzzle,
           },

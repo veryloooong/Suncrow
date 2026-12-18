@@ -81,6 +81,26 @@ type Asset struct {
 	TaskSourceNodeID     *int64          `json:"task_source_node_id,omitempty"`
 	Quality              string          `json:"quality,omitempty"`
 	QualityReason        string          `json:"quality_reason,omitempty"`
+	// Priority is the task-independent priority summary attached when the
+	// asset is loaded for the asset inventory UI. It is derived from
+	// asset_entry_scores and is not stored on the assets row itself.
+	Priority *AssetPrioritySummary `json:"priority,omitempty"`
+}
+
+// AssetPrioritySummary is the compact asset-facing view of the highest
+// scored external entry. Full per-entry explanations remain in
+// asset_entry_scores.
+type AssetPrioritySummary struct {
+	ScoreID             int64      `json:"score_id"`
+	EntryKind           string     `json:"entry_kind,omitempty"`
+	EntryKey            string     `json:"entry_key,omitempty"`
+	PriorityScore       *float64   `json:"priority_score"`
+	PriorityBand        string     `json:"priority_band"`
+	ScoreStatus         string     `json:"score_status"`
+	ProfileCompleteness *float64   `json:"profile_completeness,omitempty"`
+	EntryCount          int        `json:"entry_count"`
+	ScoredAt            *time.Time `json:"scored_at,omitempty"`
+	EvidenceUpdatedAt   *time.Time `json:"evidence_updated_at,omitempty"`
 }
 
 // AuthItem is one entry in the auth array.
@@ -374,13 +394,17 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 	}
 
 	bumpLastSeen := s.bumpsLastSeen(req.TaskID)
+	priority := s.provenancePriority(req.TaskID)
 	var id int64
 	var inserted bool
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, icp, company_id, company_source, task_ids)
 VALUES ('root_domain', $1, $1, $2, $3, 'scope', $4::bigint[])
 ON CONFLICT (domain) WHERE type = 'root_domain' DO UPDATE SET
-    icp        = COALESCE(EXCLUDED.icp, assets.icp),
+    icp        = CASE
+        WHEN $6::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.icp, assets.icp)
+        ELSE COALESCE(assets.icp, EXCLUDED.icp) END,
     company_id = CASE
         WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
         ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
@@ -393,7 +417,7 @@ ON CONFLICT (domain) WHERE type = 'root_domain' DO UPDATE SET
     task_ids   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     extra      = assets.extra || EXCLUDED.extra,
     last_seen  = CASE WHEN $5::boolean THEN now() ELSE assets.last_seen END
-RETURNING id, (xmax = 0)`, domain, icpVal, companyID, taskIDs, bumpLastSeen).Scan(&id, &inserted)
+RETURNING id, (xmax = 0)`, domain, icpVal, companyID, taskIDs, bumpLastSeen, priority).Scan(&id, &inserted)
 	if err != nil {
 		return 0, err
 	}
@@ -723,16 +747,27 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	recordValueArr := marshalStringArray(req.RecordValue)
 
 	bumpLastSeen := s.bumpsLastSeen(req.TaskID)
+	priority := s.provenancePriority(req.TaskID)
 	var inserted bool
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, record_type, record_value, ip, c_segment, icp, company_id, company_source, task_ids)
 VALUES ('subdomain', $1, $2, $3, $4::text[], $5, $6::cidr, $7, $8, 'scope', $9::bigint[])
 ON CONFLICT (domain) WHERE type = 'subdomain' DO UPDATE SET
-    ip           = CASE WHEN EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
-                        WHEN COALESCE(assets.ip,'') ~ '^198\.1[89]\.' THEN NULL
-                        ELSE assets.ip END,
-    c_segment    = COALESCE(EXCLUDED.c_segment, assets.c_segment),
-    icp          = COALESCE(EXCLUDED.icp, assets.icp),
+    ip           = CASE
+        WHEN COALESCE(assets.ip,'') = '' AND EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
+        WHEN $11::int >= asset_source_priority(assets.primary_source_kind) THEN
+            CASE WHEN EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
+                 WHEN COALESCE(assets.ip,'') ~ '^198\.1[89]\.' THEN NULL
+                 ELSE assets.ip END
+        ELSE assets.ip END,
+    c_segment    = CASE
+        WHEN $11::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.c_segment, assets.c_segment)
+        ELSE COALESCE(assets.c_segment, EXCLUDED.c_segment) END,
+    icp          = CASE
+        WHEN $11::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.icp, assets.icp)
+        ELSE COALESCE(assets.icp, EXCLUDED.icp) END,
     company_id   = CASE
         WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
         ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
@@ -746,7 +781,7 @@ ON CONFLICT (domain) WHERE type = 'subdomain' DO UPDATE SET
     record_value = (SELECT ARRAY(SELECT DISTINCT unnest(assets.record_value || EXCLUDED.record_value))),
     extra        = assets.extra || EXCLUDED.extra,
     last_seen    = CASE WHEN $10::boolean THEN now() ELSE assets.last_seen END
-RETURNING id, (xmax = 0)`, domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs, bumpLastSeen).Scan(&id, &inserted)
+RETURNING id, (xmax = 0)`, domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs, bumpLastSeen, priority).Scan(&id, &inserted)
 	if err != nil {
 		return 0, err
 	}
@@ -860,6 +895,7 @@ func (s *AssetStore) UpsertApp(req UpsertAppReq) (int64, error) {
 	var inserted bool
 	var err error
 	bumpLastSeen := s.bumpsLastSeen(req.TaskID)
+	priority := s.provenancePriority(req.TaskID)
 	extraRaw, err := json.Marshal(req.Extra)
 	if err != nil {
 		return 0, err
@@ -873,10 +909,22 @@ func (s *AssetStore) UpsertApp(req UpsertAppReq) (int64, error) {
 INSERT INTO assets(type, bundle_id, app_name, category, app_description, app_icp, company_id, company_source, task_ids, extra)
 VALUES ('app', $1, $2, $3, $4, $5, $6, $7, $8::bigint[], $9::jsonb)
 ON CONFLICT (bundle_id) WHERE type = 'app' AND bundle_id IS NOT NULL DO UPDATE SET
-    app_name        = COALESCE(EXCLUDED.app_name, assets.app_name),
-    category        = COALESCE(EXCLUDED.category, assets.category),
-    app_description = COALESCE(EXCLUDED.app_description, assets.app_description),
-    app_icp         = COALESCE(EXCLUDED.app_icp, assets.app_icp),
+    app_name        = CASE
+        WHEN $11::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.app_name, assets.app_name)
+        ELSE COALESCE(assets.app_name, EXCLUDED.app_name) END,
+    category        = CASE
+        WHEN $11::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.category, assets.category)
+        ELSE COALESCE(assets.category, EXCLUDED.category) END,
+    app_description = CASE
+        WHEN $11::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.app_description, assets.app_description)
+        ELSE COALESCE(assets.app_description, EXCLUDED.app_description) END,
+    app_icp         = CASE
+        WHEN $11::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.app_icp, assets.app_icp)
+        ELSE COALESCE(assets.app_icp, EXCLUDED.app_icp) END,
     extra           = COALESCE(assets.extra, '{}'::jsonb) || EXCLUDED.extra,
     company_id      = CASE
         WHEN EXCLUDED.company_source = 'explicit' THEN EXCLUDED.company_id
@@ -891,15 +939,24 @@ ON CONFLICT (bundle_id) WHERE type = 'app' AND bundle_id IS NOT NULL DO UPDATE S
     END,
     task_ids        = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen       = CASE WHEN $10::boolean THEN now() ELSE assets.last_seen END
-RETURNING id, (xmax = 0)`, bundleVal, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs, extraRaw, bumpLastSeen).Scan(&id, &inserted)
+RETURNING id, (xmax = 0)`, bundleVal, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs, extraRaw, bumpLastSeen, priority).Scan(&id, &inserted)
 	} else {
 		err = s.tx.QueryRow(`
 INSERT INTO assets(type, bundle_id, app_name, category, app_description, app_icp, company_id, company_source, task_ids, extra)
 VALUES ('app', NULL, $1, $2, $3, $4, $5, $6, $7::bigint[], $8::jsonb)
 ON CONFLICT (app_name) WHERE type = 'app' AND bundle_id IS NULL DO UPDATE SET
-    category        = COALESCE(EXCLUDED.category, assets.category),
-    app_description = COALESCE(EXCLUDED.app_description, assets.app_description),
-    app_icp         = COALESCE(EXCLUDED.app_icp, assets.app_icp),
+    category        = CASE
+        WHEN $10::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.category, assets.category)
+        ELSE COALESCE(assets.category, EXCLUDED.category) END,
+    app_description = CASE
+        WHEN $10::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.app_description, assets.app_description)
+        ELSE COALESCE(assets.app_description, EXCLUDED.app_description) END,
+    app_icp         = CASE
+        WHEN $10::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.app_icp, assets.app_icp)
+        ELSE COALESCE(assets.app_icp, EXCLUDED.app_icp) END,
     extra           = COALESCE(assets.extra, '{}'::jsonb) || EXCLUDED.extra,
     company_id      = CASE
         WHEN EXCLUDED.company_source = 'explicit' THEN EXCLUDED.company_id
@@ -914,7 +971,7 @@ ON CONFLICT (app_name) WHERE type = 'app' AND bundle_id IS NULL DO UPDATE SET
     END,
     task_ids        = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen       = CASE WHEN $9::boolean THEN now() ELSE assets.last_seen END
-RETURNING id, (xmax = 0)`, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs, extraRaw, bumpLastSeen).Scan(&id, &inserted)
+RETURNING id, (xmax = 0)`, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs, extraRaw, bumpLastSeen, priority).Scan(&id, &inserted)
 	}
 	if err != nil {
 		return 0, err
@@ -1030,6 +1087,7 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 		faviconVal = req.FaviconMMH3
 	}
 	bumpLastSeen := s.bumpsLastSeen(req.TaskID)
+	priority := s.provenancePriority(req.TaskID)
 	var id int64
 	var inserted bool
 	err = s.tx.QueryRow(`
@@ -1045,22 +1103,50 @@ VALUES (
     $13::jsonb[], $14, 'scope', $15::bigint[], $17, $18, $19, $20::text[]
 )
 ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
-    status_code    = COALESCE(EXCLUDED.status_code,    assets.status_code),
-    content_length = COALESCE(EXCLUDED.content_length, assets.content_length),
-    page_title     = COALESCE(EXCLUDED.page_title,     assets.page_title),
-    favicon_mmh3   = COALESCE(EXCLUDED.favicon_mmh3,   assets.favicon_mmh3),
-    favicon_url    = COALESCE(NULLIF(EXCLUDED.favicon_url,''), assets.favicon_url),
-    service_product = COALESCE(NULLIF(EXCLUDED.service_product,''), assets.service_product),
-    service_version = COALESCE(NULLIF(EXCLUDED.service_version,''), assets.service_version),
+    status_code    = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.status_code, assets.status_code)
+        ELSE COALESCE(assets.status_code, EXCLUDED.status_code) END,
+    content_length = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.content_length, assets.content_length)
+        ELSE COALESCE(assets.content_length, EXCLUDED.content_length) END,
+    page_title     = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.page_title,''), assets.page_title)
+        ELSE COALESCE(NULLIF(assets.page_title,''), EXCLUDED.page_title) END,
+    favicon_mmh3   = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.favicon_mmh3,''), assets.favicon_mmh3)
+        ELSE COALESCE(NULLIF(assets.favicon_mmh3,''), EXCLUDED.favicon_mmh3) END,
+    favicon_url    = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.favicon_url,''), assets.favicon_url)
+        ELSE COALESCE(NULLIF(assets.favicon_url,''), EXCLUDED.favicon_url) END,
+    service_product = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.service_product,''), assets.service_product)
+        ELSE COALESCE(NULLIF(assets.service_product,''), EXCLUDED.service_product) END,
+    service_version = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.service_version,''), assets.service_version)
+        ELSE COALESCE(NULLIF(assets.service_version,''), EXCLUDED.service_version) END,
     service_cpe = (
         SELECT ARRAY(
             SELECT DISTINCT unnest(assets.service_cpe || EXCLUDED.service_cpe)
         )
     ),
-    ip             = CASE WHEN EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
-                          WHEN COALESCE(assets.ip,'') ~ '^198\.1[89]\.' THEN NULL
-                          ELSE assets.ip END,
-    c_segment      = COALESCE(EXCLUDED.c_segment,      assets.c_segment),
+    ip             = CASE
+        WHEN COALESCE(assets.ip,'') = '' AND EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind) THEN
+            CASE WHEN EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
+                 WHEN COALESCE(assets.ip,'') ~ '^198\.1[89]\.' THEN NULL
+                 ELSE assets.ip END
+        ELSE assets.ip END,
+    c_segment      = CASE
+        WHEN $21::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.c_segment, assets.c_segment)
+        ELSE COALESCE(assets.c_segment, EXCLUDED.c_segment) END,
     technologies   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.technologies || EXCLUDED.technologies))),
     auth           = (
         SELECT ARRAY(
@@ -1083,7 +1169,7 @@ RETURNING id, (xmax = 0)`,
 		normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
 		csegVal, faviconVal, techsArr, req.StatusCode, req.ContentLength, titleVal,
 		authJSON, companyID, taskIDs, bumpLastSeen, req.FaviconURL,
-		req.Product, req.Version, cpeArr,
+		req.Product, req.Version, cpeArr, priority,
 	).Scan(&id, &inserted)
 	if err != nil {
 		return 0, err
@@ -1220,6 +1306,7 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 	}
 
 	bumpLastSeen := s.bumpsLastSeen(req.TaskID)
+	priority := s.provenancePriority(req.TaskID)
 	var id int64
 	var inserted bool
 	err = s.tx.QueryRow(`
@@ -1230,12 +1317,25 @@ INSERT INTO assets(
 VALUES ('service', 'other', $1, $2, $3, $4::text[], $5, $6, $7, $8, $9::cidr, $10::jsonb[], $11, 'scope', $12::bigint[])
 ON CONFLICT (COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE type = 'service' AND service_type = 'other' DO UPDATE SET
     domain     = COALESCE(EXCLUDED.domain,     assets.domain),
-    ip         = CASE WHEN EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
-                      WHEN COALESCE(assets.ip,'') ~ '^198\.1[89]\.' THEN NULL
-                      ELSE assets.ip END,
-    c_segment  = COALESCE(EXCLUDED.c_segment,  assets.c_segment),
-    service_product = COALESCE(NULLIF(EXCLUDED.service_product,''), assets.service_product),
-    service_version = COALESCE(NULLIF(EXCLUDED.service_version,''), assets.service_version),
+    ip         = CASE
+        WHEN COALESCE(assets.ip,'') = '' AND EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
+        WHEN $14::int >= asset_source_priority(assets.primary_source_kind) THEN
+            CASE WHEN EXCLUDED.ip IS NOT NULL THEN EXCLUDED.ip
+                 WHEN COALESCE(assets.ip,'') ~ '^198\.1[89]\.' THEN NULL
+                 ELSE assets.ip END
+        ELSE assets.ip END,
+    c_segment  = CASE
+        WHEN $14::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(EXCLUDED.c_segment, assets.c_segment)
+        ELSE COALESCE(assets.c_segment, EXCLUDED.c_segment) END,
+    service_product = CASE
+        WHEN $14::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.service_product,''), assets.service_product)
+        ELSE COALESCE(NULLIF(assets.service_product,''), EXCLUDED.service_product) END,
+    service_version = CASE
+        WHEN $14::int >= asset_source_priority(assets.primary_source_kind)
+            THEN COALESCE(NULLIF(EXCLUDED.service_version,''), assets.service_version)
+        ELSE COALESCE(NULLIF(assets.service_version,''), EXCLUDED.service_version) END,
     service_cpe = (
         SELECT ARRAY(
             SELECT DISTINCT unnest(assets.service_cpe || EXCLUDED.service_cpe)
@@ -1260,7 +1360,7 @@ ON CONFLICT (COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE typ
     last_seen  = CASE WHEN $13::boolean THEN now() ELSE assets.last_seen END
 RETURNING id, (xmax = 0)`,
 		serviceName, product, version, cpeArr, domainVal, ipVal, req.Port, rootDomainVal,
-		csegVal, authJSON, companyID, taskIDs, bumpLastSeen,
+		csegVal, authJSON, companyID, taskIDs, bumpLastSeen, priority,
 	).Scan(&id, &inserted)
 	if err != nil {
 		return 0, err

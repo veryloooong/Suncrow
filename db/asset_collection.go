@@ -88,6 +88,7 @@ type AssetServiceDetail struct {
 	Banner      string         `json:"banner,omitempty"`
 	OS          string         `json:"os,omitempty"`
 	Extra       map[string]any `json:"extra,omitempty"`
+	Source      string         `json:"source,omitempty"`
 	FirstSeen   time.Time      `json:"first_seen"`
 	LastSeen    time.Time      `json:"last_seen"`
 }
@@ -170,12 +171,40 @@ INSERT INTO asset_dns_records(asset_id, name, record_type, value, ttl, source, f
 VALUES($1,$2,$3,$4,$5,$6,now(),now())
 ON CONFLICT (asset_id, record_type, name, value) DO UPDATE SET
     ttl=EXCLUDED.ttl,
+    source=CASE
+        WHEN asset_collection_source_priority(EXCLUDED.source) >= asset_collection_source_priority(asset_dns_records.source)
+        THEN EXCLUDED.source ELSE asset_dns_records.source END,
     last_seen=now()`,
 			r.AssetID, r.Name, r.RecordType, r.Value, r.TTL, r.Source); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// UpsertAssetDNSRecord adds one observed record without replacing the rest of
+// the asset's DNS set. Scanner and index observations usually contain a single
+// CNAME or address, while enrich owns the complete answer set for its source.
+func (s *AssetStore) UpsertAssetDNSRecord(assetID int64, source string, record AssetDNSRecord) error {
+	if assetID <= 0 {
+		return fmt.Errorf("asset id is required")
+	}
+	source = sanitizeCollectionSource(source, assetCollectionSourceEnrich)
+	clean, err := normalizeDNSRecords(assetID, source, []AssetDNSRecord{record})
+	if err != nil || len(clean) == 0 {
+		return err
+	}
+	r := clean[0]
+	_, err = s.execer().Exec(`
+INSERT INTO asset_dns_records(asset_id, name, record_type, value, ttl, source, first_seen, last_seen)
+VALUES($1,$2,$3,$4,$5,$6,now(),now())
+ON CONFLICT (asset_id, record_type, name, value) DO UPDATE SET
+    ttl=COALESCE(EXCLUDED.ttl, asset_dns_records.ttl),
+    source=EXCLUDED.source,
+    last_seen=now()
+WHERE asset_collection_source_priority(EXCLUDED.source) >= asset_collection_source_priority(asset_dns_records.source)`,
+		r.AssetID, r.Name, r.RecordType, r.Value, r.TTL, r.Source)
+	return err
 }
 
 func normalizeDNSRecords(assetID int64, source string, in []AssetDNSRecord) ([]AssetDNSRecord, error) {
@@ -239,7 +268,8 @@ ON CONFLICT (asset_id, fingerprint_sha256) DO UPDATE SET
     not_after=EXCLUDED.not_after,
     chain=EXCLUDED.chain,
     source=EXCLUDED.source,
-    last_seen=now()`,
+    last_seen=now()
+WHERE asset_collection_source_priority(EXCLUDED.source) >= asset_collection_source_priority(asset_certificates.source)`,
 		cert.AssetID, cert.FingerprintSHA256, cert.Subject, cert.Issuer, cert.Serial, cert.SANs,
 		nullTime(cert.NotBefore), nullTime(cert.NotAfter), chain, cert.Source)
 	return err
@@ -288,7 +318,8 @@ ON CONFLICT (asset_id) DO UPDATE SET
     tls=EXCLUDED.tls,
     body_sha256=EXCLUDED.body_sha256,
     observed_at=now(),
-    source=EXCLUDED.source`,
+    source=EXCLUDED.source
+WHERE asset_collection_source_priority(EXCLUDED.source) >= asset_collection_source_priority(asset_http_details.source)`,
 		detail.AssetID, detail.URL, detail.FinalURL, detail.StatusCode, detail.ContentType,
 		detail.Server, headers, redirects, security, tlsRaw, detail.BodySHA256, detail.Source)
 	return err
@@ -319,12 +350,13 @@ func (s *AssetStore) UpsertAssetService(svc AssetServiceDetail) error {
 	svc.CPE = SanitizeAssetStringList(svc.CPE, 50, 512)
 	svc.Banner = SanitizeAssetText(svc.Banner, 4096)
 	svc.OS = SanitizeAssetText(svc.OS, 256)
+	svc.Source = sanitizeCollectionSource(svc.Source, assetCollectionSourceEnrich)
 	extra, _ := json.Marshal(sanitizeAnyMap(svc.Extra))
 	_, err := s.execer().Exec(`
 INSERT INTO asset_services(
     asset_id, ip, port, protocol, state, service_name, product, version,
-    cpe, banner, os, extra, first_seen, last_seen)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text[],$10,$11,$12::jsonb,now(),now())
+    cpe, banner, os, extra, source, first_seen, last_seen)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text[],$10,$11,$12::jsonb,$13,now(),now())
 ON CONFLICT (asset_id, ip, port, protocol) DO UPDATE SET
     state=EXCLUDED.state,
     service_name=EXCLUDED.service_name,
@@ -334,9 +366,11 @@ ON CONFLICT (asset_id, ip, port, protocol) DO UPDATE SET
     banner=EXCLUDED.banner,
     os=EXCLUDED.os,
     extra=EXCLUDED.extra,
-    last_seen=now()`,
+    source=EXCLUDED.source,
+    last_seen=now()
+WHERE asset_collection_source_priority(EXCLUDED.source) >= asset_collection_source_priority(asset_services.source)`,
 		svc.AssetID, svc.IP, svc.Port, svc.Protocol, svc.State, svc.ServiceName,
-		svc.Product, svc.Version, svc.CPE, svc.Banner, svc.OS, extra)
+		svc.Product, svc.Version, svc.CPE, svc.Banner, svc.OS, extra, svc.Source)
 	return err
 }
 
@@ -636,12 +670,34 @@ FROM asset_http_details WHERE asset_id=$1`, assetID).Scan(
 	return &d, nil
 }
 
+// HasAssetHTTPDetail reports whether the structured HTTP table has a row for
+// this asset. Summary fields on assets are not enough to mark the HTTP lane
+// complete.
+func (s *AssetStore) HasAssetHTTPDetail(assetID int64) (bool, error) {
+	if assetID <= 0 {
+		return false, nil
+	}
+	var exists bool
+	if err := s.queryRow(`SELECT EXISTS (SELECT 1 FROM asset_http_details WHERE asset_id=$1)`, assetID).
+		Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+func (s *AssetStore) queryRow(query string, args ...any) *sql.Row {
+	if s.tx != nil {
+		return s.tx.QueryRow(query, args...)
+	}
+	return s.db.QueryRow(query, args...)
+}
+
 // ListAssetServices returns port-level details ordered by port.
 func (s *AssetStore) ListAssetServices(assetID int64) ([]AssetServiceDetail, error) {
 	rows, err := s.db.Query(`
 SELECT id, asset_id, ip, port, protocol, state, service_name, product, version,
        COALESCE(array_to_json(cpe)::text,'[]'), banner, os, COALESCE(extra,'{}'::jsonb),
-       first_seen, last_seen
+       COALESCE(source,'enrich'), first_seen, last_seen
 FROM asset_services
 WHERE asset_id=$1
 ORDER BY port, protocol`, assetID)
@@ -655,7 +711,7 @@ ORDER BY port, protocol`, assetID)
 		var cpeRaw, extraRaw []byte
 		if err := rows.Scan(&svc.ID, &svc.AssetID, &svc.IP, &svc.Port, &svc.Protocol, &svc.State,
 			&svc.ServiceName, &svc.Product, &svc.Version, &cpeRaw, &svc.Banner, &svc.OS,
-			&extraRaw, &svc.FirstSeen, &svc.LastSeen); err != nil {
+			&extraRaw, &svc.Source, &svc.FirstSeen, &svc.LastSeen); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(cpeRaw, &svc.CPE)

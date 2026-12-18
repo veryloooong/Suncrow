@@ -35,9 +35,17 @@ func TestDockerfileBaseImagesArePinnedByDigest(t *testing.T) {
 			t.Fatalf("read %s: %v", f, err)
 		}
 		stages := map[string]bool{}
+		buildArgs := map[string]string{}
 		froms := 0
 		for i, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 			fields := strings.Fields(line)
+			if len(fields) >= 2 && strings.EqualFold(fields[0], "ARG") {
+				name, value, ok := strings.Cut(fields[1], "=")
+				if ok {
+					buildArgs[name] = strings.Trim(value, `"'`)
+				}
+				continue
+			}
 			if len(fields) == 0 || !strings.EqualFold(fields[0], "FROM") {
 				continue
 			}
@@ -50,7 +58,7 @@ func TestDockerfileBaseImagesArePinnedByDigest(t *testing.T) {
 				t.Errorf("%s:%d: FROM without an image", f, i+1)
 				continue
 			}
-			image := args[0]
+			image := dockerfileExpandArgs(args[0], buildArgs)
 			if !stages[strings.ToLower(image)] && image != "scratch" && !digest.MatchString(image) {
 				t.Errorf("%s:%d: FROM %s is not pinned as tag@sha256:<digest>", f, i+1, image)
 			}
@@ -62,4 +70,14 @@ func TestDockerfileBaseImagesArePinnedByDigest(t *testing.T) {
 			t.Errorf("%s: no FROM line", f)
 		}
 	}
+}
+
+// dockerfileExpandArgs resolves the simple ARG defaults used for pinned base
+// images, so `FROM ${GO_IMAGE}` is checked against its declared digest.
+func dockerfileExpandArgs(value string, args map[string]string) string {
+	for name, replacement := range args {
+		value = strings.ReplaceAll(value, "${"+name+"}", replacement)
+		value = strings.ReplaceAll(value, "$"+name, replacement)
+	}
+	return value
 }

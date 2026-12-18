@@ -66,23 +66,37 @@ func (s *CompletionStore) ClaimDNS(limit int, retryAfter time.Duration) ([]Compl
 	const where = `
         (a.type='root_domain' AND COALESCE(a.domain,'') <> '')
         OR (a.type='subdomain' AND COALESCE(a.domain,'') <> ''
-            AND cardinality(COALESCE(a.record_value,'{}'))=0)
+            AND (
+                cardinality(COALESCE(a.record_value,'{}'))=0
+                OR NOT EXISTS (
+                    SELECT 1 FROM asset_dns_records d WHERE d.asset_id=a.id
+                )
+            ))
         OR (a.type IN ('service','endpoint') AND COALESCE(a.url,'') <> ''
             AND COALESCE(a.ip,'')='')
     `
 	return s.claim(CompletionKindDNS, where, limit, retryAfter)
 }
 
-// ClaimHTTP atomically claims HTTP apps, services and endpoints whose status code is
-// still unknown. Assets without a linked task are excluded: a probe must run
-// under the task target scope, and retrying without one would just burn the
-// queue.
+// ClaimHTTP atomically claims HTTP apps, services and endpoints that are
+// missing either a status code or the structured HTTP detail row. Assets
+// without a linked task are excluded: a probe must run under the task target
+// scope, and retrying without one would just burn the queue.
 func (s *CompletionStore) ClaimHTTP(limit int, retryAfter time.Duration) ([]CompletionCandidate, error) {
 	const where = `
         a.type IN ('app','service','endpoint')
         AND COALESCE(a.url,'') ~* '^https?://'
-        AND a.status_code IS NULL
-        AND cardinality(COALESCE(a.task_ids,'{}')) > 0
+        AND (
+            a.status_code IS NULL
+            OR NOT EXISTS (
+                SELECT 1 FROM asset_http_details h WHERE h.asset_id=a.id
+            )
+        )
+        AND EXISTS (
+            SELECT 1 FROM tasks t
+            WHERE t.id = ANY(a.task_ids)
+              AND t.deleted_at IS NULL
+        )
     `
 	return s.claim(CompletionKindHTTP, where, limit, retryAfter)
 }
@@ -301,7 +315,7 @@ WHERE asset_id = ANY($1::bigint[])`, assetIDs)
 // ValidateCompletionKind guards the string columns against caller mistakes.
 func ValidateCompletionKind(kind string) error {
 	switch kind {
-	case CompletionKindDNS, CompletionKindHTTP, CompletionKindIdentity:
+	case CompletionKindDNS, CompletionKindHTTP, CompletionKindIdentity, CompletionKindDiscovery:
 		return nil
 	default:
 		return fmt.Errorf("invalid completion kind %q", kind)

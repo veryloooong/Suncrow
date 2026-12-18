@@ -94,7 +94,7 @@ export function AccessPlaneCard() {
   };
 
   return (
-    <Card className="mb-4 break-inside-avoid md:mb-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <CrosshairIcon className="size-4" />

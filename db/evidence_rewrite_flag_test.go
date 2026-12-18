@@ -114,8 +114,14 @@ func TestEvidenceRewriteFlagMigrationAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open pre-0008: %v", err)
 	}
-	task, err := d0.CreateTask("ev-rewrite-mig", "verify 0008", nil, 0, 0)
-	if err != nil {
+	var task Task
+	if err := d0.QueryRow(`INSERT INTO explorations(description, goal) VALUES ($1,$2) RETURNING id`,
+		"ev-rewrite-mig", "verify 0008").Scan(&task.ExplorationID); err != nil {
+		d0.Close()
+		t.Fatal(err)
+	}
+	if err := d0.QueryRow(`INSERT INTO tasks(description, goal, exploration_id) VALUES ($1,$2,$3) RETURNING id`,
+		"ev-rewrite-mig", "verify 0008", task.ExplorationID).Scan(&task.ID); err != nil {
 		d0.Close()
 		t.Fatal(err)
 	}

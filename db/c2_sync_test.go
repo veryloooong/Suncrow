@@ -4,12 +4,12 @@ import "testing"
 
 func TestC2TargetSourceRejectsShortHostnames(t *testing.T) {
 	tests := []struct {
-		name             string
-		hostname         string
-		internalIP       string
-		externalIP       string
-		wantHost         string
-		wantSource       string
+		name       string
+		hostname   string
+		internalIP string
+		externalIP string
+		wantHost   string
+		wantSource string
 	}{
 		{name: "short hostname only", hostname: "kali", wantHost: "", wantSource: ""},
 		{name: "short hostname with trusted internal ip", hostname: "kali", internalIP: "10.10.2.15", wantHost: "10.10.2.15", wantSource: "internal_ip"},

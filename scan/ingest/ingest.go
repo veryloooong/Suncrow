@@ -75,6 +75,14 @@ type PortService struct {
 	Service  string `json:"service,omitempty"`
 }
 
+// DNSRecord is one DNS observation carried by a scanner result.
+type DNSRecord struct {
+	Name       string `json:"name,omitempty"`
+	RecordType string `json:"record_type"`
+	Value      string `json:"value"`
+	TTL        *int   `json:"ttl,omitempty"`
+}
+
 // Asset is one insert_assets item produced by a parser.
 type Asset struct {
 	Type string `json:"type,omitempty"`
@@ -126,6 +134,9 @@ type Asset struct {
 	EdgeEvidence     *edge.Evidence  `json:"edge_evidence,omitempty"`
 	TLS              json.RawMessage `json:"tls,omitempty"`
 	ResponseBodyHash string          `json:"response_body_hash,omitempty"`
+	ContentType      string          `json:"content_type,omitempty"`
+	FinalURL         string          `json:"final_url,omitempty"`
+	DNSRecords       []DNSRecord     `json:"dns_records,omitempty"`
 	// ResponseHeaders and ResponseBodyPreview are matching inputs for the
 	// web-fingerprint engine. They are deliberately excluded from JSON so they
 	// never reach scan history or asset rows; the scan-node carries them in the
@@ -801,14 +812,16 @@ func (s *Result) addNuclei(line []byte) {
 }
 
 type httpxResult struct {
-	URL        string   `json:"url"`
-	StatusCode int      `json:"status_code"`
-	Title      string   `json:"title"`
-	Tech       []string `json:"tech"`
-	Webserver  string   `json:"webserver"`
-	CDNName    string   `json:"cdn_name"`
-	JARMHash   string   `json:"jarm_hash"`
-	Hash       struct {
+	URL         string   `json:"url"`
+	FinalURL    string   `json:"final_url"`
+	StatusCode  int      `json:"status_code"`
+	Title       string   `json:"title"`
+	Tech        []string `json:"tech"`
+	Webserver   string   `json:"webserver"`
+	CDNName     string   `json:"cdn_name"`
+	JARMHash    string   `json:"jarm_hash"`
+	ContentType string   `json:"content_type"`
+	Hash        struct {
 		BodyMMH3 string `json:"body_mmh3"`
 	} `json:"hash"`
 	Favicon       string            `json:"favicon"`
@@ -820,6 +833,9 @@ type httpxResult struct {
 	IP            string            `json:"ip"`
 	Header        map[string]string `json:"header"`
 	TLS           json.RawMessage   `json:"tls"`
+	CNAME         json.RawMessage   `json:"cname"`
+	A             json.RawMessage   `json:"a"`
+	AAAA          json.RawMessage   `json:"aaaa"`
 }
 
 // faviconURL keeps the absolute favicon location httpx reports. Older httpx
@@ -861,9 +877,30 @@ func (s *Result) addHttpx(line []byte) {
 	s.Events++
 	s.hosts[host] = true
 	s.urls[u] = true
+	finalURL := u
+	if f, _ := URL(r.FinalURL); f != "" {
+		finalURL = f
+	}
+	dnsRecords := make([]DNSRecord, 0, 8)
+	for _, value := range rawStringList(r.A) {
+		if ip := Host(value); ip != "" {
+			dnsRecords = append(dnsRecords, DNSRecord{Name: host, RecordType: "A", Value: ip})
+		}
+	}
+	for _, value := range rawStringList(r.AAAA) {
+		if ip := Host(value); ip != "" {
+			dnsRecords = append(dnsRecords, DNSRecord{Name: host, RecordType: "AAAA", Value: ip})
+		}
+	}
+	for _, value := range rawStringList(r.CNAME) {
+		if cname := Host(value); cname != "" {
+			dnsRecords = append(dnsRecords, DNSRecord{Name: host, RecordType: "CNAME", Value: cname})
+		}
+	}
 	item := Asset{Type: "service", URL: u, PageTitle: r.Title, Technologies: r.Tech,
 		WebServer: r.Webserver, CDNName: r.CDNName, JARM: r.JARMHash, FaviconMMH3: r.Favicon,
 		FaviconURL: faviconURL(u, r.FaviconURL, r.FaviconPath), TLS: r.TLS, ResponseBodyHash: r.Hash.BodyMMH3,
+		ContentType: strings.TrimSpace(r.ContentType), FinalURL: finalURL, DNSRecords: dnsRecords,
 		ResponseHeaders: boundedHeaderValues(r.Header), ResponseBodyPreview: boundedBodyPreview(r.BodyPreview)}
 	edgeEvidence := edge.Inspect(item.ResponseHeaders, r.Tech, r.Title, r.StatusCode)
 	applyEdgeEvidence(&item, edgeEvidence)
@@ -884,6 +921,30 @@ func (s *Result) addHttpx(line []byte) {
 	s.fact(fmt.Sprintf("httpx: %s responded with status %d", u, r.StatusCode),
 		map[string]any{"title": r.Title, "tech": r.Tech, "webserver": r.Webserver, "content_length": r.ContentLength,
 			"host": StripUserinfo(r.Host), "ip": r.IP, "tls": r.TLS, "edge": edgeEvidence})
+}
+
+func rawStringList(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		if one = strings.TrimSpace(one); one != "" {
+			return []string{one}
+		}
+		return nil
+	}
+	var many []string
+	if json.Unmarshal(raw, &many) != nil {
+		return nil
+	}
+	out := make([]string, 0, len(many))
+	for _, item := range many {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 const (

@@ -107,13 +107,25 @@ function assetTypeLabel(value: string) {
 function stateMeta(state: Delivery["state"]) {
   switch (state) {
     case "delivered":
-      return { label: tx("已送达", "Delivered"), className: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" };
+      return {
+        label: tx("已送达", "Delivered"),
+        className: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      };
     case "failed":
-      return { label: tx("失败", "Failed"), className: "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-400" };
+      return {
+        label: tx("失败", "Failed"),
+        className: "border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-400",
+      };
     case "sending":
-      return { label: tx("发送中", "Sending"), className: "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-400" };
+      return {
+        label: tx("发送中", "Sending"),
+        className: "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-400",
+      };
     default:
-      return { label: tx("等待中", "Pending"), className: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400" };
+      return {
+        label: tx("等待中", "Pending"),
+        className: "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+      };
   }
 }
 
@@ -162,10 +174,7 @@ export default function AssetIngestHooksPage() {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [hookRes, companyRes] = await Promise.all([
-        apiFetch("/scan/ingest-hooks"),
-        apiFetch("/companies"),
-      ]);
+      const [hookRes, companyRes] = await Promise.all([apiFetch("/scan/ingest-hooks"), apiFetch("/companies")]);
       if (!hookRes.ok) {
         throw new Error(await errorMessage(hookRes, tx("加载资产钩子失败", "Failed to load asset ingest hooks")));
       }
@@ -247,7 +256,9 @@ export default function AssetIngestHooksPage() {
             headers[key] = value;
           }
         } catch {
-          toast.error(tx("请求头必须是一个 JSON 对象，且值都是字符串", "Headers must be a JSON object with string values"));
+          toast.error(
+            tx("请求头必须是一个 JSON 对象，且值都是字符串", "Headers must be a JSON object with string values"),
+          );
           return;
         }
       } else {
@@ -279,7 +290,9 @@ export default function AssetIngestHooksPage() {
       if (!res.ok) {
         throw new Error(await errorMessage(res, tx("保存资产钩子失败", "Failed to save asset ingest hook")));
       }
-      toast.success(editing ? tx("资产钩子已更新", "Asset ingest hook updated") : tx("资产钩子已创建", "Asset ingest hook created"));
+      toast.success(
+        editing ? tx("资产钩子已更新", "Asset ingest hook updated") : tx("资产钩子已创建", "Asset ingest hook created"),
+      );
       setDialogOpen(false);
       await load();
     } catch (err) {
@@ -468,16 +481,31 @@ export default function AssetIngestHooksPage() {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="truncate text-sm font-semibold">{hook.name}</span>
-                        <Badge variant="outline" className={hook.enabled ? "border-emerald-500/25 text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}>
+                        <Badge
+                          variant="outline"
+                          className={
+                            hook.enabled
+                              ? "border-emerald-500/25 text-emerald-700 dark:text-emerald-400"
+                              : "text-muted-foreground"
+                          }
+                        >
                           {hook.enabled ? tx("启用", "Enabled") : tx("停用", "Disabled")}
                         </Badge>
                         {hook.has_secret ? (
-                          <Badge variant="secondary" className="text-[10px]">{tx("已签名", "Signed")}</Badge>
+                          <Badge variant="secondary" className="text-[10px]">
+                            {tx("已签名", "Signed")}
+                          </Badge>
                         ) : null}
                       </div>
-                      <div className="mt-1 truncate font-mono text-xs text-muted-foreground" title={hook.url}>{hook.url}</div>
+                      <div className="mt-1 truncate font-mono text-xs text-muted-foreground" title={hook.url}>
+                        {hook.url}
+                      </div>
                     </div>
-                    <Switch checked={hook.enabled} onCheckedChange={(value) => void toggleEnabled(hook, value)} aria-label={tx("启用钩子", "Enable hook")} />
+                    <Switch
+                      checked={hook.enabled}
+                      onCheckedChange={(value) => void toggleEnabled(hook, value)}
+                      aria-label={tx("启用钩子", "Enable hook")}
+                    />
                   </div>
 
                   <div className="mt-3 flex flex-wrap gap-1.5">
@@ -527,11 +555,22 @@ export default function AssetIngestHooksPage() {
                   </div>
 
                   <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-3">
-                    <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={testing === hook.id} onClick={() => void testHook(hook)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs"
+                      disabled={testing === hook.id}
+                      onClick={() => void testHook(hook)}
+                    >
                       <SendIcon className="size-3.5" />
                       {testing === hook.id ? tx("测试中…", "Testing…") : tx("测试", "Test")}
                     </Button>
-                    <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => void openDeliveries(hook)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => void openDeliveries(hook)}
+                    >
                       <HistoryIcon className="size-3.5" />
                       {tx("记录", "Deliveries")}
                     </Button>
@@ -559,7 +598,9 @@ export default function AssetIngestHooksPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>{editing ? tx("编辑资产钩子", "Edit asset ingest hook") : tx("新建资产钩子", "New asset ingest hook")}</DialogTitle>
+            <DialogTitle>
+              {editing ? tx("编辑资产钩子", "Edit asset ingest hook") : tx("新建资产钩子", "New asset ingest hook")}
+            </DialogTitle>
             <DialogDescription>
               {tx(
                 "Suncrow 会在新资产入库后异步 POST 到这里。接收端返回 2xx 视为成功。",
@@ -572,17 +613,32 @@ export default function AssetIngestHooksPage() {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="hook-name">{tx("名称", "Name")}</Label>
-                <Input id="hook-name" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder={tx("被动扫描器", "Passive scanner")} />
+                <Input
+                  id="hook-name"
+                  value={form.name}
+                  onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))}
+                  placeholder={tx("被动扫描器", "Passive scanner")}
+                />
               </div>
               <div className="flex items-end gap-2 pb-1">
-                <Switch checked={form.enabled} onCheckedChange={(value) => setForm((current) => ({ ...current, enabled: value }))} aria-label={tx("启用", "Enabled")} />
+                <Switch
+                  checked={form.enabled}
+                  onCheckedChange={(value) => setForm((current) => ({ ...current, enabled: value }))}
+                  aria-label={tx("启用", "Enabled")}
+                />
                 <span className="text-sm">{tx("启用此钩子", "Enable this hook")}</span>
               </div>
             </div>
 
             <div className="grid gap-1.5">
               <Label htmlFor="hook-url">Webhook URL</Label>
-              <Input id="hook-url" value={form.url} onChange={(event) => setForm((current) => ({ ...current, url: event.target.value }))} placeholder="https://collector.example.com/suncrow/assets" className="font-mono text-xs" />
+              <Input
+                id="hook-url"
+                value={form.url}
+                onChange={(event) => setForm((current) => ({ ...current, url: event.target.value }))}
+                placeholder="https://collector.example.com/suncrow/assets"
+                className="font-mono text-xs"
+              />
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -592,29 +648,51 @@ export default function AssetIngestHooksPage() {
                   id="hook-secret"
                   type="password"
                   value={form.secret}
-                  onChange={(event) => setForm((current) => ({ ...current, secret: event.target.value, secretTouched: true }))}
-                  placeholder={editing ? tx("留空保持现有密钥", "Leave blank to keep the current secret") : tx("可选，用于校验签名", "Optional, used to verify signatures")}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, secret: event.target.value, secretTouched: true }))
+                  }
+                  placeholder={
+                    editing
+                      ? tx("留空保持现有密钥", "Leave blank to keep the current secret")
+                      : tx("可选，用于校验签名", "Optional, used to verify signatures")
+                  }
                   className="font-mono text-xs"
                 />
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="hook-timeout">{tx("超时（毫秒）", "Timeout (ms)")}</Label>
-                <Input id="hook-timeout" inputMode="numeric" value={form.timeoutMS} onChange={(event) => setForm((current) => ({ ...current, timeoutMS: event.target.value }))} />
+                <Input
+                  id="hook-timeout"
+                  inputMode="numeric"
+                  value={form.timeoutMS}
+                  onChange={(event) => setForm((current) => ({ ...current, timeoutMS: event.target.value }))}
+                />
               </div>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="hook-attempts">{tx("最大尝试次数", "Max attempts")}</Label>
-                <Input id="hook-attempts" inputMode="numeric" value={form.maxAttempts} onChange={(event) => setForm((current) => ({ ...current, maxAttempts: event.target.value }))} />
+                <Input
+                  id="hook-attempts"
+                  inputMode="numeric"
+                  value={form.maxAttempts}
+                  onChange={(event) => setForm((current) => ({ ...current, maxAttempts: event.target.value }))}
+                />
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="hook-headers">{tx("额外请求头（JSON）", "Extra headers (JSON)")}</Label>
                 <Textarea
                   id="hook-headers"
                   value={form.headers}
-                  onChange={(event) => setForm((current) => ({ ...current, headers: event.target.value, headersTouched: true }))}
-                  placeholder={editing ? tx("留空保持现有请求头；输入 {} 可清空", "Leave blank to keep headers; enter {} to clear") : '{"Authorization":"Bearer ..."}'}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, headers: event.target.value, headersTouched: true }))
+                  }
+                  placeholder={
+                    editing
+                      ? tx("留空保持现有请求头；输入 {} 可清空", "Leave blank to keep headers; enter {} to clear")
+                      : '{"Authorization":"Bearer ..."}'
+                  }
                   className="min-h-16 font-mono text-xs"
                 />
               </div>
@@ -622,11 +700,16 @@ export default function AssetIngestHooksPage() {
 
             <div className="grid gap-2">
               <Label>{tx("资产类型", "Asset types")}</Label>
-              <div className="text-xs text-muted-foreground">{tx("不选表示全部资产类型", "Select none for all asset types")}</div>
+              <div className="text-xs text-muted-foreground">
+                {tx("不选表示全部资产类型", "Select none for all asset types")}
+              </div>
               <div className="grid gap-2 sm:grid-cols-3">
                 {ASSET_TYPES.map((value) => (
                   <label key={value} className="flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs">
-                    <Checkbox checked={form.assetTypes.includes(value)} onCheckedChange={(checked) => toggleAssetType(value, checked === true)} />
+                    <Checkbox
+                      checked={form.assetTypes.includes(value)}
+                      onCheckedChange={(checked) => toggleAssetType(value, checked === true)}
+                    />
                     {assetTypeLabel(value)}
                   </label>
                 ))}
@@ -635,14 +718,19 @@ export default function AssetIngestHooksPage() {
 
             <div className="grid gap-2">
               <Label>{tx("企业过滤", "Company filter")}</Label>
-              <div className="text-xs text-muted-foreground">{tx("不选表示全部企业", "Select none for all companies")}</div>
+              <div className="text-xs text-muted-foreground">
+                {tx("不选表示全部企业", "Select none for all companies")}
+              </div>
               <div className="grid max-h-36 gap-2 overflow-y-auto rounded-md border p-2 sm:grid-cols-2">
                 {companies.length === 0 ? (
                   <div className="text-xs text-muted-foreground">{tx("暂无企业", "No companies")}</div>
                 ) : (
                   companies.map((company) => (
                     <label key={company.id} className="flex items-center gap-2 text-xs">
-                      <Checkbox checked={form.companyIDs.includes(company.id)} onCheckedChange={(checked) => toggleCompany(company.id, checked === true)} />
+                      <Checkbox
+                        checked={form.companyIDs.includes(company.id)}
+                        onCheckedChange={(checked) => toggleCompany(company.id, checked === true)}
+                      />
                       <span className="truncate">{company.name}</span>
                     </label>
                   ))
@@ -652,7 +740,9 @@ export default function AssetIngestHooksPage() {
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialogOpen(false)}>{tx("取消", "Cancel")}</Button>
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>
+              {tx("取消", "Cancel")}
+            </Button>
             <Button onClick={() => void save()} disabled={saving || !form.name.trim() || !form.url.trim()}>
               {saving ? tx("保存中…", "Saving…") : tx("保存", "Save")}
             </Button>
@@ -665,13 +755,20 @@ export default function AssetIngestHooksPage() {
           <DialogHeader>
             <DialogTitle>{tx("删除资产钩子", "Delete asset ingest hook")}</DialogTitle>
             <DialogDescription>
-              {tx("删除后，未投递的事件也会一并清理。此操作不可撤销。", "Pending deliveries for this hook are removed too. This cannot be undone.")}
+              {tx(
+                "删除后，未投递的事件也会一并清理。此操作不可撤销。",
+                "Pending deliveries for this hook are removed too. This cannot be undone.",
+              )}
             </DialogDescription>
           </DialogHeader>
           <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm">{deleteTarget?.name}</div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{tx("取消", "Cancel")}</Button>
-            <Button variant="destructive" onClick={() => void removeHook()}>{tx("删除", "Delete")}</Button>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+              {tx("取消", "Cancel")}
+            </Button>
+            <Button variant="destructive" onClick={() => void removeHook()}>
+              {tx("删除", "Delete")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -697,11 +794,15 @@ export default function AssetIngestHooksPage() {
               <TableBody>
                 {deliveriesLoading ? (
                   <TableRow>
-                    <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">{tx("加载中…", "Loading…")}</TableCell>
+                    <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                      {tx("加载中…", "Loading…")}
+                    </TableCell>
                   </TableRow>
                 ) : deliveries.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">{tx("暂无投递记录", "No deliveries yet")}</TableCell>
+                    <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                      {tx("暂无投递记录", "No deliveries yet")}
+                    </TableCell>
                   </TableRow>
                 ) : (
                   deliveries.map((delivery) => {
@@ -709,17 +810,25 @@ export default function AssetIngestHooksPage() {
                     return (
                       <TableRow key={delivery.id}>
                         <TableCell>
-                          <Badge variant="outline" className={meta.className}>{meta.label}</Badge>
+                          <Badge variant="outline" className={meta.className}>
+                            {meta.label}
+                          </Badge>
                         </TableCell>
                         <TableCell>
                           <div className="text-xs font-medium">{assetTypeLabel(delivery.asset_type)}</div>
-                          <div className="max-w-64 truncate font-mono text-[11px] text-muted-foreground">{delivery.asset_key || "—"}</div>
+                          <div className="max-w-64 truncate font-mono text-[11px] text-muted-foreground">
+                            {delivery.asset_key || "—"}
+                          </div>
                         </TableCell>
                         <TableCell className="tabular-nums text-xs">{delivery.attempts}</TableCell>
                         <TableCell className="tabular-nums text-xs">{delivery.response_status ?? "—"}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{fmtTime(delivery.delivered_at || delivery.created_at)}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {fmtTime(delivery.delivered_at || delivery.created_at)}
+                        </TableCell>
                         <TableCell className="max-w-56 text-xs text-rose-600 dark:text-rose-400">
-                          <span className="line-clamp-2" title={delivery.last_error}>{delivery.last_error || "—"}</span>
+                          <span className="line-clamp-2" title={delivery.last_error}>
+                            {delivery.last_error || "—"}
+                          </span>
                         </TableCell>
                       </TableRow>
                     );
@@ -729,7 +838,9 @@ export default function AssetIngestHooksPage() {
             </Table>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setLogTarget(null)}>{tx("关闭", "Close")}</Button>
+            <Button variant="outline" onClick={() => setLogTarget(null)}>
+              {tx("关闭", "Close")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

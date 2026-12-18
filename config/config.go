@@ -260,8 +260,114 @@ var libpqPassword = regexp.MustCompile(`(?i)\b((?:ssl)?password)\s*=\s*`)
 
 // isDSNSecretParam reports whether a URL query parameter carries a secret.
 func isDSNSecretParam(key string) bool {
-	k := strings.ToLower(key)
-	return k == "password" || k == "sslpassword"
+	k := strings.ToLower(strings.TrimSpace(key))
+	switch k {
+	case "password", "sslpassword", "passwd", "pwd",
+		"token", "access_token", "refresh_token", "id_token",
+		"api_key", "apikey", "api-key", "secret", "client_secret",
+		"auth", "authorization":
+		return true
+	}
+	return strings.HasSuffix(k, "_token") || strings.HasSuffix(k, "_secret") ||
+		strings.HasSuffix(k, "_password") || strings.HasSuffix(k, "_api_key")
+}
+
+// rawSecretQueryKeys returns the decoded names of secret-bearing query
+// parameters found in a raw query string, including pairs whose value has a
+// malformed percent escape that url.ParseQuery would otherwise drop.
+func rawSecretQueryKeys(raw string) []string {
+	var keys []string
+	for _, pair := range strings.Split(raw, "&") {
+		if pair == "" {
+			continue
+		}
+		name := pair
+		if i := strings.IndexByte(pair, '='); i >= 0 {
+			name = pair[:i]
+		}
+		decoded, err := url.QueryUnescape(name)
+		if err != nil {
+			decoded = name
+		}
+		if isDSNSecretParam(decoded) {
+			keys = append(keys, decoded)
+		}
+	}
+	return keys
+}
+
+// redactRawQuery masks secret parameters in a raw query/fragment string.
+func redactRawQuery(raw string) (string, bool) {
+	if raw == "" {
+		return raw, false
+	}
+	parts := strings.Split(raw, "&")
+	changed := false
+	for i, pair := range parts {
+		if pair == "" {
+			continue
+		}
+		name, _, hasValue := strings.Cut(pair, "=")
+		decoded, err := url.QueryUnescape(name)
+		if err != nil {
+			decoded = name
+		}
+		if !isDSNSecretParam(decoded) {
+			continue
+		}
+		if hasValue {
+			parts[i] = name + "=****"
+		} else {
+			parts[i] = name + "=****"
+		}
+		changed = true
+	}
+	return strings.Join(parts, "&"), changed
+}
+
+// secretKeyword matches libpq-style keyword=value secrets beyond password:
+// token, api_key, secret, auth and their common spellings.
+var secretKeyword = regexp.MustCompile(`(?i)\b((?:ssl)?password|passwd|pwd|token|access_token|refresh_token|api[_-]?key|secret|client_secret)\s*=\s*`)
+
+func redactKeywordSecrets(dsn string) string {
+	var out strings.Builder
+	for {
+		loc := secretKeyword.FindStringSubmatchIndex(dsn)
+		if loc == nil {
+			out.WriteString(dsn)
+			return out.String()
+		}
+		out.WriteString(dsn[:loc[0]])
+		out.WriteString(strings.ToLower(dsn[loc[2]:loc[3]]) + "=****")
+		i := loc[1]
+		var quote byte
+		if i < len(dsn) && (dsn[i] == '\'' || dsn[i] == '"') {
+			quote = dsn[i]
+			i++
+		}
+		for i < len(dsn) {
+			c := dsn[i]
+			if c == '\\' {
+				i++
+				if i < len(dsn) {
+					i++
+				}
+				continue
+			}
+			if quote != 0 {
+				i++
+				if c == quote {
+					break
+				}
+			} else {
+				if strings.ContainsRune(" \t\r\n\v\f", rune(c)) {
+					break
+				}
+				i++
+			}
+		}
+		dsn = dsn[i:]
+	}
 }
 
 // redactKeywordPasswords consumes escaped characters as part of the password,
@@ -317,42 +423,108 @@ func Redact(dsn string) string {
 	if dsn == "" {
 		return dsn
 	}
-	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" {
 		if u.Opaque != "" {
 			return u.Scheme + ":[redacted]"
 		}
 		if u.User != nil {
 			if _, hasPw := u.User.Password(); hasPw {
 				u.User = url.UserPassword(u.User.Username(), "****")
+			} else {
+				// token-only userinfo (e.g. https://TOKEN@host): the username is the secret.
+				u.User = url.User("****")
 			}
 		}
-		q := u.Query()
-		masked := false
-		for k := range q {
-			if isDSNSecretParam(k) {
+		if u.RawQuery != "" {
+			q := u.Query()
+			masked := false
+			for k := range q {
+				if isDSNSecretParam(k) {
+					q[k] = []string{"****"}
+					masked = true
+				}
+			}
+			// url.ParseQuery silently drops pairs with malformed percent escapes;
+			// make sure a secret-bearing name still gets masked instead of leaking.
+			for _, k := range rawSecretQueryKeys(u.RawQuery) {
 				q[k] = []string{"****"}
 				masked = true
 			}
+			if masked {
+				u.RawQuery = q.Encode()
+			}
 		}
-		if masked {
-			u.RawQuery = q.Encode()
+		if u.Fragment != "" {
+			if red, changed := redactRawQuery(u.Fragment); changed {
+				u.Fragment = red
+			} else if red := redactKeywordSecrets(u.Fragment); red != u.Fragment {
+				u.Fragment = red
+			}
 		}
 		return u.String()
 	}
-	// A URL whose password has an unencoded # / ? or % does not parse; its
-	// password still runs from the first : after the scheme to the last @.
+	// A URL whose password has an unencoded # / ? or % does not parse. Replace
+	// the entire userinfo before the last @ in the authority with ****, and
+	// treat credentials in the query/fragment as secrets too.
 	if i := strings.Index(dsn, "://"); i >= 0 {
-		if at := strings.LastIndex(dsn, "@"); at > i {
-			if c := strings.Index(dsn[i+3:at], ":"); c >= 0 {
-				dsn = dsn[:i+3+c+1] + "****" + dsn[at:]
+		rest := dsn[i+3:]
+		end := strings.IndexAny(rest, "/?#")
+		authority, suffix := rest, ""
+		if end >= 0 {
+			authority, suffix = rest[:end], rest[end:]
+		}
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			authority = "****" + authority[at:]
+			dsn = dsn[:i+3] + authority + suffix
+			// Query/fragment after a malformed URL still carries secrets.
+			if q := strings.IndexByte(suffix, '?'); q >= 0 {
+				queryPart := suffix[q+1:]
+				frag := ""
+				if f := strings.IndexByte(queryPart, '#'); f >= 0 {
+					queryPart, frag = queryPart[:f], queryPart[f:]
+				}
+				if red, changed := redactRawQuery(queryPart); changed {
+					suffix = suffix[:q+1] + red + frag
+				}
+				dsn = dsn[:i+3] + authority + suffix
+			} else if frag := strings.IndexByte(suffix, '#'); frag >= 0 {
+				if red, changed := redactRawQuery(suffix[frag+1:]); changed {
+					dsn = dsn[:i+3] + authority + suffix[:frag+1] + red
+				}
 			}
 		}
 	}
 	lower := strings.ToLower(strings.TrimSpace(dsn))
-	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") || strings.HasPrefix(lower, "postgres:") || strings.HasPrefix(lower, "postgresql:") {
 		// Fail closed: a malformed URL (e.g. raw '%' in password or bad port) may
 		// carry user:pass@ that keyword=value redaction will not match.
 		return "postgres://[redacted]"
 	}
-	return redactKeywordPasswords(dsn)
+	// Any other malformed URL: fail closed on the credential-bearing part.
+	if i := strings.Index(dsn, "://"); i >= 0 {
+		if scheme := schemeBefore(dsn[:i]); scheme != "" {
+			return scheme + "://[redacted]"
+		}
+		return "[redacted]"
+	}
+	return redactKeywordSecrets(redactKeywordPasswords(dsn))
+}
+
+func schemeBefore(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	for i, r := range s {
+		if i == 0 {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+				return ""
+			}
+			continue
+		}
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.') {
+			return ""
+		}
+	}
+	return strings.ToLower(s)
 }

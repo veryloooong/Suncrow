@@ -112,7 +112,7 @@ export function GeoIPCard() {
     status && status.assets_total > 0 ? Math.round((status.assets_with_country / status.assets_total) * 100) : 0;
 
   return (
-    <Card className="mb-4 break-inside-avoid md:mb-6">
+    <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <Globe2Icon className="size-4" />

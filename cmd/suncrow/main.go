@@ -196,6 +196,12 @@ func run() int {
 	for _, p := range trusted {
 		trustedAddrs = append(trustedAddrs, p.String())
 	}
+	// MCP client source allowlist; empty keeps the console-bearer default.
+	mcpAllowed, mcpAllowConfigured, err := server.ParseMCPAllowedCIDRs(os.Getenv("SUNCROW_MCP_ALLOWED_CIDRS"))
+	if err != nil {
+		slog.Error("[config] invalid SUNCROW_MCP_ALLOWED_CIDRS", "err", err)
+		return 1
+	}
 
 	// NewManager resolves the DSN too, but does so internally. Calling
 	// PostgresDSN here is idempotent (no connection, no side effects) and lets
@@ -323,6 +329,7 @@ func run() int {
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir,
 		server.WithSecretScrub(),
 		server.WithTrustedProxies(trusted),
+		server.WithMCPAllowedCIDRs(mcpAllowed, mcpAllowConfigured),
 		server.WithExecPrivilege(priv),
 		server.WithIsolationStatus(isolation),
 		server.WithSharedBrowser(*sharedBrowser),

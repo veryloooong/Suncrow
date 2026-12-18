@@ -141,6 +141,15 @@ type DB struct {
 	fpExprCacheErr    error
 }
 
+// tableExists reports whether the current search_path contains table. Startup
+// seeding uses it so compatibility tests with an intentionally partial
+// migration set do not fail before the table's migration is applied.
+func (d *DB) tableExists(table string) (bool, error) {
+	var exists bool
+	err := d.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists)
+	return exists, err
+}
+
 // ensureDatabase connects to the postgres system database and creates the target
 // database if it does not exist. dsn must be a postgres:// URL.
 func ensureDatabase(dsn string) error {
@@ -236,9 +245,16 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		sqlDB.Close()
 		return nil, err
 	}
-	if err := d.repairFindingDedup(context.Background()); err != nil {
+	hasFindingRefs, err := d.tableExists("finding_asset_refs")
+	if err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("repair finding dedup identities: %w", err)
+		return nil, fmt.Errorf("check finding asset references: %w", err)
+	}
+	if hasFindingRefs {
+		if err := d.repairFindingDedup(context.Background()); err != nil {
+			sqlDB.Close()
+			return nil, fmt.Errorf("repair finding dedup identities: %w", err)
+		}
 	}
 	return d, nil
 }

@@ -674,7 +674,7 @@ install_docker(){
   if [ "$enable_scan" -eq 1 ]; then
     "${COMPOSE_CMD[@]}" --profile scan up -d --remove-orphans suncrow suncrow-runner sliver-server sliver-adapter
   else
-    COMPOSE_PROFILES= "${COMPOSE_CMD[@]}" up -d --remove-orphans suncrow suncrow-runner sliver-server sliver-adapter
+    COMPOSE_PROFILES='' "${COMPOSE_CMD[@]}" up -d --remove-orphans suncrow suncrow-runner sliver-server sliver-adapter
   fi
   if ! wait_for_panel; then
     warn "panel did not become healthy; recent logs:"

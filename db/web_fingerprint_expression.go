@@ -137,6 +137,15 @@ func readBundledFingerprintPack() (*fingerprintExpressionPack, error) {
 // upstream version. A version change replaces the previous pack instead of
 // layering two copies on top of each other.
 func (d *DB) seedBundledScopeSentryFingerprints() error {
+	// Partial migration sets used by compatibility tests may not have created
+	// the expression table yet. Do not record a seed version until it exists.
+	exists, err := d.tableExists("web_fingerprint_expression_rules")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
 	pack, err := readBundledFingerprintPack()
 	if err != nil {
 		return err

@@ -19,9 +19,18 @@ To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES
 `intlLocale`, and the HTML `lang` attribute follows the selected locale.
 
 Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
-checker covers every locale, checks literal call sites, requires matching keys
-including dynamic entries, and validates placeholders. Runtime tests exercise
+checker parses TypeScript/TSX call sites with the TypeScript compiler: it rejects
+duplicate keys, checks every literal `t(...)`/`tRich(...)` key, validates
+placeholders, and also checks dynamic `t(expr)` arguments when `expr` has a finite
+string-literal union type (for example option lists declared with `as const` or
+`satisfies`). Open-ended dynamic call sites are counted in the output and can be
+listed with `node scripts/check-i18n.mjs --list-dynamic`. Runtime tests exercise
 language detection, persistence, English fallback and prototype-safe lookups.
+
+Keep translatable option labels in `as const` or `satisfies` tables so the checker
+can see their literal values. Legacy helpers that bypass `t()` (such as `tx` and
+`planeText` in the asset-plane views) are not covered by the checker and should
+be migrated to `t()` rather than extended.
 
 The initial Simplified Chinese dictionary reuses Chinese wording from this
 repository's parent of commit `e233c02` (the English translation migration), with

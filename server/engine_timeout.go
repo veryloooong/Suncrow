@@ -274,12 +274,17 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	// its wrap-up reserve, skip the final planner round so an over-budget task never
 	// burns extra LLM calls while settling.
 	var met bool
-	if budgetErr != nil {
+	switch {
+	case t.TaskMode == db.TaskModeTriage:
+		// Triage is a restricted main-agent run with no planner/worker loops;
+		// it must never fall into a full-tool planner wrap-up round.
+		log.Printf("[deadline] task %s is a finding-triage task, skipping final planner round", t.ID)
+	case budgetErr != nil:
 		log.Printf("[budget] task %s: skipping final planner round because spend is unknown: %v", t.ID, budgetErr)
-	} else if hardBudget || (ledger != nil && ledger.State().HardExhausted) {
+	case hardBudget || (ledger != nil && ledger.State().HardExhausted):
 		hardBudget = true
 		log.Printf("[budget] task %s lifetime spend exceeded hard ceiling, skipping final planner round", t.ID)
-	} else {
+	default:
 		met = e.runFinalPlannerRound(ctx, t, budget, ledger)
 	}
 	if !e.beginTaskOperation(t.ID) {

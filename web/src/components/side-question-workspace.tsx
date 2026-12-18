@@ -127,54 +127,54 @@ function SidePanel({
           }}
           className="h-full overflow-y-auto p-3"
         >
-        {side.nextCursor > 0 && (
-          <Button variant="ghost" size="sm" onClick={() => void side.load(side.nextCursor)}>
-            {t("Load earlier side Q&A")}
-          </Button>
-        )}
-        {side.loading && <Skeleton className="h-16 w-full" />}
-        {!side.loading && side.items.length === 0 && (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>{t("Ask a question anytime")}</EmptyTitle>
-              <EmptyDescription>
-                {t("Answered from the current agent's context while the main task keeps running.")}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        )}
-        <div className="flex flex-col gap-5">
-          {side.items.map((item) => (
-            <article key={item.id} className="flex min-w-0 flex-col gap-2">
-              <div className="whitespace-pre-wrap break-words rounded-lg bg-muted p-3 text-sm">{item.question}</div>
-              <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
-                <Badge variant="secondary">{status[item.status]}</Badge>
-                <span className="truncate">{item.model.model}</span>
-                <time dateTime={item.snapshot_at} title={new Date(item.snapshot_at).toLocaleString(intlLocale)}>
-                  {t("Context {time}", { time: new Date(item.snapshot_at).toLocaleTimeString(intlLocale) })}
-                </time>
-              </div>
-              {item.context?.estimated_input_tokens != null && (
-                <p className="text-muted-foreground text-xs">
-                  {t("Last {count} Q&A exchanges verbatim", { count: item.context.recent_exchanges })}
-                  {item.context.history_summarized && ` · ${t("earlier Q&A summarized")}`}
-                  {item.context.snapshot_summarized && ` · ${t("uses the main-context digest")}`}
-                </p>
-              )}
-              {item.answer && <Markdown text={item.answer} />}
-              {!item.answer && item.status === "running" && (
-                <p role="status" className="text-muted-foreground text-sm">
-                  {preparationLabels[item.context?.phase ?? "answering"]}
-                </p>
-              )}
-              {item.error && (
-                <Alert variant="destructive">
-                  <AlertDescription>{item.error}</AlertDescription>
-                </Alert>
-              )}
-            </article>
-          ))}
-        </div>
+          {side.nextCursor > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => void side.load(side.nextCursor)}>
+              {t("Load earlier side Q&A")}
+            </Button>
+          )}
+          {side.loading && <Skeleton className="h-16 w-full" />}
+          {!side.loading && side.items.length === 0 && (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>{t("Ask a question anytime")}</EmptyTitle>
+                <EmptyDescription>
+                  {t("Answered from the current agent's context while the main task keeps running.")}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+          <div className="flex flex-col gap-5">
+            {side.items.map((item) => (
+              <article key={item.id} className="flex min-w-0 flex-col gap-2">
+                <div className="whitespace-pre-wrap break-words rounded-lg bg-muted p-3 text-sm">{item.question}</div>
+                <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
+                  <Badge variant="secondary">{status[item.status]}</Badge>
+                  <span className="truncate">{item.model.model}</span>
+                  <time dateTime={item.snapshot_at} title={new Date(item.snapshot_at).toLocaleString(intlLocale)}>
+                    {t("Context {time}", { time: new Date(item.snapshot_at).toLocaleTimeString(intlLocale) })}
+                  </time>
+                </div>
+                {item.context?.estimated_input_tokens != null && (
+                  <p className="text-muted-foreground text-xs">
+                    {t("Last {count} Q&A exchanges verbatim", { count: item.context.recent_exchanges })}
+                    {item.context.history_summarized && ` · ${t("earlier Q&A summarized")}`}
+                    {item.context.snapshot_summarized && ` · ${t("uses the main-context digest")}`}
+                  </p>
+                )}
+                {item.answer && <Markdown text={item.answer} />}
+                {!item.answer && item.status === "running" && (
+                  <p role="status" className="text-muted-foreground text-sm">
+                    {preparationLabels[item.context?.phase ?? "answering"]}
+                  </p>
+                )}
+                {item.error && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{item.error}</AlertDescription>
+                  </Alert>
+                )}
+              </article>
+            ))}
+          </div>
         </div>
         {!atBottom && (
           <Button

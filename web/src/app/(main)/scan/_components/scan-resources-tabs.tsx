@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { FileDiff, LibraryBig, Puzzle, Webhook } from "lucide-react";
 
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { locale, t } from "@/i18n";
+import { t } from "@/i18n";
 
 export type ScanResourceTab = "content" | "page-monitors" | "collectors" | "ingest-hooks";
 
@@ -15,7 +15,7 @@ const TABS = [
   {
     value: "collectors",
     url: "/scan/collectors",
-    label: locale === "zh-CN" ? "采集插件" : "Collector plugins",
+    label: t("Collector plugins"),
     icon: Puzzle,
   },
   {

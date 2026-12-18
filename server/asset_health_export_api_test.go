@@ -27,6 +27,12 @@ VALUES ('service',$1,$2,'http',200,'Export fixture','12345') RETURNING id`, doma
 	if total, _ := out["http_total"].(float64); total < 1 {
 		t.Fatalf("http_total = %v", out["http_total"])
 	}
+	if total, _ := out["structured_total"].(float64); total < 1 {
+		t.Fatalf("structured_total = %v", out["structured_total"])
+	}
+	if total, _ := out["http_detail_total"].(float64); total < 1 {
+		t.Fatalf("http_detail_total = %v", out["http_detail_total"])
+	}
 
 	rec, _ = h.do(http.MethodGet, "/api/assets/export?format=csv&type=service", h.token, nil)
 	if rec.Code != http.StatusOK {

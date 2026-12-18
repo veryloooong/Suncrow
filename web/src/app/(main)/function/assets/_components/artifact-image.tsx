@@ -131,13 +131,5 @@ export function ArtifactImage({
       </button>
     );
   }
-  return (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      className={className}
-      onError={() => setDecodeFailed(true)}
-    />
-  );
+  return <img src={src} alt={alt} loading="lazy" className={className} onError={() => setDecodeFailed(true)} />;
 }

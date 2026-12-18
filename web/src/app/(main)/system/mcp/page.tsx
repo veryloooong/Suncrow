@@ -395,9 +395,7 @@ export default function MCPPage() {
             <Badge variant="secondary" className="font-normal">
               {t("Read-only")}
             </Badge>
-            <span className="text-muted-foreground text-sm">
-              {t("Read-only access for external agents and IDEs")}
-            </span>
+            <span className="text-muted-foreground text-sm">{t("Read-only access for external agents and IDEs")}</span>
           </div>
         </CardHeader>
         <CardContent className="grid gap-3">

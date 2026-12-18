@@ -180,12 +180,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The official action uses the Go version declared by go.mod and reports
-      # only vulnerabilities reachable from this module's packages.
-      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-          go-package: ./...
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Run govulncheck
+        run: |
+          "$(go env GOPATH)/bin/govulncheck" ./...
 
   # The compatibility agent must build with Go 1.20, the last toolchain that
   # runs on Windows Server 2008 R2 SP1 / 2012 R2. Its module is intentionally

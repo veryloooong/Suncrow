@@ -69,6 +69,14 @@
         "useImportExtensions": "off",
         "useQwikValidLexicalScope": "off"
       },
+      "a11y": {
+        "noLabelWithoutControl": {
+          "level": "error",
+          "options": {
+            "inputComponents": ["Input", "Textarea", "NativeSelect", "Select", "Checkbox", "Switch", "Slider"]
+          }
+        }
+      },
       "nursery": {
         "useSortedClasses": "on",
         "useNullishCoalescing": "error",

@@ -54,6 +54,10 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// DenyDomains/DenyCIDRs are operator deny/block rules; deny always wins
+	// over the scope allowlists.
+	DenyDomains []string
+	DenyCIDRs   []string
 	// Remote is true when this task is bound to a remote worker. File tools
 	// must then use Files and must never fall back to the panel workspace.
 	Remote bool
@@ -68,6 +72,8 @@ type SandboxRunInfo struct {
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.
 	ResolveScope func() (domains, cidrs []string)
+	// ResolveDeny, when non-nil, refreshes DenyDomains and DenyCIDRs the same way.
+	ResolveDeny func() (domains, cidrs []string)
 }
 
 type sandboxCtxKey struct{}
@@ -97,6 +103,11 @@ func ResolveSandboxRunInfo(ctx context.Context) (SandboxRunInfo, bool) {
 		domains, cidrs := v.ResolveScope()
 		v.ScopeDomains = domains
 		v.ScopeCIDRs = cidrs
+	}
+	if v.ResolveDeny != nil {
+		domains, cidrs := v.ResolveDeny()
+		v.DenyDomains = domains
+		v.DenyCIDRs = cidrs
 	}
 	return v, true
 }
@@ -164,6 +175,8 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		Env:               sandbox.FilterPanelEnv(env),
 		ScopeDomains:      info.ScopeDomains,
 		ScopeCIDRs:        info.ScopeCIDRs,
+		DenyDomains:       info.DenyDomains,
+		DenyCIDRs:         info.DenyCIDRs,
 		EgressProxyURL:    info.EgressProxyURL,
 		EgressSocks5URL:   info.EgressSocks5URL,
 		EgressUpstreamNet: info.EgressUpstreamNet,
@@ -256,9 +269,14 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 // allows nothing.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := ResolveSandboxRunInfo(ctx)
-	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	pol, err := sandbox.NewEgressPolicyWithDeny(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, info.DenyDomains, info.DenyCIDRs, nil)
 	if err != nil {
-		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+		// Fail closed: keep the deny list even when an allow entry failed to
+		// parse, and grant no allow entries.
+		pol, _ = sandbox.NewEgressPolicyWithDeny(info.TaskID, nil, nil, info.DenyDomains, info.DenyCIDRs, nil)
+		if pol == nil {
+			pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+		}
 	}
 	return pol
 }

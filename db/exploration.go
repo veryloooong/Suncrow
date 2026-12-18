@@ -241,10 +241,11 @@ func (s *ExplorationStore) AddNodeWithAssetRefs(kind string, payload map[string]
 		return 0, err
 	}
 	defer tx.Rollback()
-	// Validate fact anchors before creating a node. Key-share locks retain the
-	// checked assets through commit, closing the check/insert deletion race.
-	if kind == KindFact && len(anchors) > 0 {
-		if err := checkFactAnchorAssets(tx, anchors); err != nil {
+	// Validate anchors for every node kind before creating a node. Key-share
+	// locks retain the checked assets through commit, closing the check/insert
+	// deletion race.
+	if len(anchors) > 0 {
+		if err := checkAnchorAssets(tx, anchors); err != nil {
 			return 0, err
 		}
 	}
@@ -307,7 +308,7 @@ func checkExplorationAssetRefs(tx *sql.Tx, ids []int64) error {
 	return nil
 }
 
-func checkFactAnchorAssets(tx *sql.Tx, ids []int64) error {
+func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
 	rows, err := tx.Query("SELECT id FROM assets WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE", ids)
 	if err != nil {
 		return err
@@ -330,8 +331,10 @@ func checkFactAnchorAssets(tx *sql.Tx, ids []int64) error {
 		return closeErr
 	}
 	var missing []int64
+	seen := map[int64]bool{}
 	for _, id := range ids {
-		if !found[id] {
+		if !found[id] && !seen[id] {
+			seen[id] = true
 			missing = append(missing, id)
 		}
 	}
@@ -1628,6 +1631,20 @@ func (s *ExplorationStore) SettleIntentClaim(id int64, token, state string) erro
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $5 THEN now() ELSE NULL END, unclaim_token=NULL
 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, state, id, s.expID, token, terminal)
+	return s.settleIntentClaimResult(id, token, res, err)
+}
+
+// SettleIntentClaimExhausted is the fenced counterpart of SettleIntentClaim for
+// state='exhausted'. It records why the run stopped (max_turns, timeout,
+// task_settling) in the intent payload so the planner can tell "tried, out of
+// budget" apart from "direction covered" and choose a different angle.
+func (s *ExplorationStore) SettleIntentClaimExhausted(id int64, token, reason string) error {
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='exhausted', blocked_reason=NULL,
+    payload = CASE WHEN $1='' THEN payload - 'exhausted_reason'
+                   ELSE jsonb_set(COALESCE(payload,'{}'::jsonb),'{exhausted_reason}',to_jsonb($1::text),true) END,
+    content_version=content_version+1, completed_at=now(), unclaim_token=NULL
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND unclaim_token=$4`, reason, id, s.expID, token)
 	return s.settleIntentClaimResult(id, token, res, err)
 }
 

@@ -27,6 +27,15 @@ import (
 // task's egress policy (sandboxRedirectCheck): through a proxy the sandbox
 // dialer only sees the proxy.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
+	// In non-sandbox mode the panel's recording proxy carries a signed task
+	// attribution for WebFetch. The URL is the task marker rather than the pace
+	// marker because egress.Do already paces this call; sandbox egress stays
+	// untagged so shared bridge credentials never masquerade as task capture.
+	if !SandboxRequired() && proxy != "" && caCert != "" {
+		if taskID := RecordingProxyTaskID(ctx, nil); taskID != "" {
+			proxy = RecordingProxyTaskURLFor(proxy, taskID, false)
+		}
+	}
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
 	dialer := intercept.PinnedDialer("WebFetch", scoped)

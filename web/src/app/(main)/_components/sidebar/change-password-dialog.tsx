@@ -75,7 +75,7 @@ export function ChangePasswordDialog({
             <DialogTitle>{t("Change password")}</DialogTitle>
             <DialogDescription>
               {descBefore}
-              <b>{username || "Suncrow"}</b>
+              <b>{username ? username : "Suncrow"}</b>
               {descAfter}
             </DialogDescription>
           </DialogHeader>

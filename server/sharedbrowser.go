@@ -837,13 +837,18 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 func (b *sharedBrowser) SetOperator(on bool) {
 	b.mu.Lock()
 	b.operator = on
+	var proxy *cdpProxy
 	if on {
 		b.operatorSince = b.now()
+		proxy = b.cdpProxy
 	} else {
 		b.operatorSince = time.Time{}
 		b.pinned = false
 	}
 	b.mu.Unlock()
+	if on && proxy != nil {
+		proxy.CloseAllSockets()
+	}
 	b.broadcastStatus()
 }
 

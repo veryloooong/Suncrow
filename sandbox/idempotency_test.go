@@ -13,17 +13,17 @@ import (
 )
 
 type idempotentBackend struct {
-	mu      sync.Mutex
-	calls   int
-	fail    error
-	started chan struct{}
-	release chan struct{}
+	mu       sync.Mutex
+	calls    int
+	fail     error
+	started  chan struct{}
+	release  chan struct{}
 	signaled bool
 }
 
-func (b *idempotentBackend) Ping(context.Context) error     { return nil }
+func (b *idempotentBackend) Ping(context.Context) error           { return nil }
 func (b *idempotentBackend) Recover(context.Context) (int, error) { return 0, nil }
-func (b *idempotentBackend) WorkerCount() int              { return 0 }
+func (b *idempotentBackend) WorkerCount() int                     { return 0 }
 func (b *idempotentBackend) Kill(context.Context, string) error   { return nil }
 func (b *idempotentBackend) Delete(context.Context, string) error { return nil }
 

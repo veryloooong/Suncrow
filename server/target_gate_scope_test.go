@@ -393,10 +393,9 @@ func TestFinalPlannerRoundHasZeroWait(t *testing.T) {
 	}
 }
 
-// With the gate off (the task default) the target-only hooks are a no-op: a call is
-// allowed and nothing is written — no intercept row, no audit-ring entry. The
-// control runs the same call through the task's full Guard, where a deny rule
-// blocks it and logs a row, so the rule and the row count are known to be live.
+// With the target gate off, the target-only hooks still enforce the operator's
+// blocking rules, but a call those rules allow produces no intercept row and no
+// audit-ring entry. The full guard control proves the deny rule is live.
 func TestTargetGateSeamAllowsWithoutDBWrite(t *testing.T) {
 	f := newTargetScopeFixture(t)
 	task := f.newTask(t)
@@ -441,15 +440,27 @@ func TestTargetGateSeamAllowsWithoutDBWrite(t *testing.T) {
 	ring := len(task.Guard.Audit())
 
 	block, msg, updated := task.TargetGuard.Hooks().PreToolUse(ctx, "Bash", input)
-	if block || msg != "" || updated != nil {
-		t.Fatalf("target-only hooks: block=%v msg=%q updated=%q, want the call allowed untouched", block, msg, updated)
+	if !block || msg == "" || updated != nil {
+		t.Fatalf("target-only hooks: block=%v msg=%q updated=%q, want the deny rule applied", block, msg, updated)
 	}
-	task.TargetGuard.Hooks().PostToolUse(ctx, "Bash", input, []byte(`"ok"`), false)
-	if n := rows(); n != 1 {
-		t.Fatalf("target-only hooks changed the intercept rows: %d, want 1", n)
+	if n := rows(); n != 2 {
+		t.Fatalf("target-only deny logged %d total intercept rows, want 2", n)
 	}
-	if n := len(task.TargetGuard.Audit()); n != 0 {
-		t.Fatalf("target-only guard wrote %d audit entries, want none", n)
+	if n := len(task.TargetGuard.Audit()); n != 1 {
+		t.Fatalf("target-only guard wrote %d audit entries, want one block", n)
+	}
+
+	// A call outside the rule's match is a true no-op when the target gate is off.
+	safe := []byte(`{"command":"echo safe"}`)
+	if block, msg, updated := task.TargetGuard.Hooks().PreToolUse(ctx, "Bash", safe); block || msg != "" || updated != nil {
+		t.Fatalf("target-only hooks with gate off: block=%v msg=%q updated=%q, want the call allowed untouched", block, msg, updated)
+	}
+	task.TargetGuard.Hooks().PostToolUse(ctx, "Bash", safe, []byte(`"ok"`), false)
+	if n := rows(); n != 2 {
+		t.Fatalf("allowed target-only hooks changed the intercept rows: %d, want 2", n)
+	}
+	if n := len(task.TargetGuard.Audit()); n != 1 {
+		t.Fatalf("allowed target-only call wrote an audit entry: total %d, want one block", n)
 	}
 	if n := len(task.Guard.Audit()); n != ring {
 		t.Fatalf("the task's audit ring grew from %d to %d entries", ring, n)

@@ -67,6 +67,8 @@ Suncrow 单一控制面
 - 服务/URL 观测会自动把 DNS 主机提升为子域名资产：FOFA、被动 URL（gau）、katana 和 httpx 发现的新主机不再只出现在服务页，子域名页与资产族计数保持一致；根域名和 IP 字面量不重复建行；
 - 资产 DSL 已支持 `first_seen`、`last_seen` 日期比较和 `scan_job_id` 来源过滤，扫描历史查询可复用于资产筛选；
 - `0075_asset_collection.sql` 已落地 `asset_dns_records`、`asset_certificates`、`asset_http_details`、`asset_services`、`asset_identities` 和 `asset_relationships`；`GET /api/assets/{id}/collection` 和资产详情“采集详情”页签可查看完整上下文；
+- `0126_asset_collection_source_priority.sql` 统一来源冲突优先级：`asset_source_priority` 与 `asset_collection_source_priority` 同时约束 provenance 主来源、HTTP/DNS/证书/服务明细与资产摘要字段，低优先级外部索引（FOFA/Hunter/App Store/ICP/ScopeSentry）不会覆盖手工或直接扫描观测，同优先级保持后写更新；
+- 资产健康度补充结构化采集覆盖率（HTTP 明细、DNS、证书、服务、身份归属、关系），HTTP 待探测/退避统计与 `ClaimHTTP` 的 live task 语义一致；结构化回填的 HTTP lane 只对仍关联未删除 task 的资产入队，并继续受 7 天冷却与单次上限约束；
 - 资产补全新增 `identity` lane：IP 资产通过 Team Cymru DNS 获取 ASN/组织归属，不产生目标流量；DNS 额外采集 NS/MX/TXT/SOA/SRV/CAA，HTTP 采集跳转链、安全头、TLS 和证书；
 - Agent 新增 `get_asset_context`，按 id/ids/DSL 返回资产、结构化 collection、provenance 和缺口，已绑定 planner/worker/mainagent/pentest/auto；
 - 资产总览新增“回填结构化采集”：只选取旧摘要补全已完成、但新表为空的历史资产，按企业范围、单次上限 200 和 7 天冷却入队 DNS/HTTP/ASN 补全；

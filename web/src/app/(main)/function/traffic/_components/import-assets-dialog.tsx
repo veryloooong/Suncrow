@@ -72,13 +72,16 @@ export function ImportTrafficAssetsDialog({
       });
       const result = response.result;
       toast.success(
-        t("Imported {hosts} hosts, {services} services and {endpoints} endpoints ({parameters} parameters, {skipped} skipped)", {
-          hosts: result.hosts,
-          services: result.services,
-          endpoints: result.endpoints,
-          parameters: result.parameters,
-          skipped: result.skipped,
-        }),
+        t(
+          "Imported {hosts} hosts, {services} services and {endpoints} endpoints ({parameters} parameters, {skipped} skipped)",
+          {
+            hosts: result.hosts,
+            services: result.services,
+            endpoints: result.endpoints,
+            parameters: result.parameters,
+            skipped: result.skipped,
+          },
+        ),
       );
       if (response.truncated) {
         toast.warning(t("Only the first {count} hosts were imported.", { count: IMPORT_HOST_CAP }));

@@ -1107,7 +1107,7 @@ func certificatesFromTLS(state *tls.ConnectionState) []db.AssetCertificate {
 			NotBefore:         cert.NotBefore,
 			NotAfter:          cert.NotAfter,
 			Chain:             chain,
-			Source:            "tls",
+			Source:            "enrich",
 		})
 	}
 	return out

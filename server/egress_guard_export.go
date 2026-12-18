@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"io"
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
@@ -11,6 +12,15 @@ import (
 	"github.com/LCUstiEcho/suncrow/db"
 	"github.com/LCUstiEcho/suncrow/sandbox"
 )
+
+func denyOverlaps(p netip.Prefix, deny []netip.Prefix) bool {
+	for _, d := range deny {
+		if p.Overlaps(d) {
+			return true
+		}
+	}
+	return false
+}
 
 // EgressGuardScope is the operator-approved scope of a set of tasks in the
 // form the egress-guard overlay reads (egress-guard/lists/scope-domains.txt
@@ -86,13 +96,17 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 		if err != nil {
 			return EgressGuardScope{}, fmt.Errorf("task %d: read scope: %w", id, err)
 		}
-		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+		pol, err := sandbox.NewEgressPolicyWithDeny(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, info.DenyDomains, info.DenyCIDRs, nil)
 		if err != nil {
 			return EgressGuardScope{}, fmt.Errorf("task %d: %w", id, err)
 		}
 		for _, d := range pol.Domains {
 			if !egressGuardDomainRE.MatchString(d) {
 				skip(d, "not a hostname suffix")
+				continue
+			}
+			if !pol.AllowsHost(d) {
+				skip(d, "covered by an operator deny rule")
 				continue
 			}
 			if !seenDom[d] {
@@ -107,6 +121,10 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 				continue
 			}
 			if !seenCIDR[c] {
+				if denyOverlaps(p, pol.DenyCIDRs) {
+					skip(c, "overlaps an operator deny CIDR")
+					continue
+				}
 				seenCIDR[c] = true
 				out.CIDRs = append(out.CIDRs, c)
 			}

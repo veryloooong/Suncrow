@@ -25,7 +25,7 @@ func (s *AssetStore) CollectionBackfillCandidates(companyID int64, limit int, co
 	dns, err = s.queryBackfillIDs(`
 SELECT a.id
 FROM assets a
-JOIN asset_completion c ON c.asset_id=a.id AND c.kind='dns' AND c.state='done'
+JOIN asset_completion c ON c.asset_id=a.id AND c.kind='dns' AND c.state IN ('done','skipped','failed')
 WHERE NOT EXISTS (
         SELECT 1 FROM asset_dns_records d WHERE d.asset_id=a.id AND d.source='enrich'
     )
@@ -41,9 +41,14 @@ LIMIT $2`, companyID, limit, secs)
 	http, err = s.queryBackfillIDs(`
 SELECT a.id
 FROM assets a
-JOIN asset_completion c ON c.asset_id=a.id AND c.kind='http' AND c.state='done'
+JOIN asset_completion c ON c.asset_id=a.id AND c.kind='http' AND c.state IN ('done','skipped','failed')
 WHERE COALESCE(a.url,'') <> ''
   AND NOT EXISTS (SELECT 1 FROM asset_http_details h WHERE h.asset_id=a.id)
+  AND EXISTS (
+      SELECT 1 FROM tasks t
+      WHERE t.id = ANY(COALESCE(a.task_ids, '{}'::bigint[]))
+        AND t.deleted_at IS NULL
+  )
   AND ($1::bigint = 0 OR a.company_id = $1)
   AND (c.last_attempt_at IS NULL OR c.last_attempt_at < now() - make_interval(secs => $3::int))
 ORDER BY c.last_attempt_at NULLS FIRST, a.id

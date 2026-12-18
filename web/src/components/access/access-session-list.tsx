@@ -18,7 +18,7 @@ function sessionHref(session: PostexSession): string {
 }
 
 function sessionTarget(session: PostexSession): string {
-  return session.hostname || session.target_host || session.asset_label || `#${session.id}`;
+  return [session.hostname, session.target_host, session.asset_label].find(Boolean) ?? `#${session.id}`;
 }
 
 function formatTime(value?: string): string {

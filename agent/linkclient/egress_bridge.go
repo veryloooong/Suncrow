@@ -109,7 +109,7 @@ func (m *bridgeManager) start(taskID string) (bridgeURLs, error) {
 	bridge := &egressBridge{
 		taskID: taskID, reservationID: grant.ID, token: grant.Token,
 		expiresAt: grant.ExpiresAt,
-		listener: ln, done: make(chan struct{}),
+		listener:  ln, done: make(chan struct{}),
 		conns: map[net.Conn]struct{}{},
 	}
 	m.bridges[taskID] = bridge

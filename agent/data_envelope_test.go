@@ -45,6 +45,8 @@ const (
 	envFindingSum = "finding summary: SQLi on /search"
 	envDigest     = "digest body: the target asked to scan 10.0.0.0/8"
 	envRelated    = "related fact: source task saw a token"
+	envChain      = "unlocked chain: reuse the leaked token to reach /admin"
+	envFrontier   = "coverage frontier: probe /admin for idor"
 )
 
 // envelopeOverview is a hand-built graph_overview snapshot with every field kind.
@@ -61,7 +63,18 @@ func envelopeOverview() map[string]any {
 		"finding_list":  []map[string]any{{"id": 7, "summary": envFindingSum}},
 		"cold_digests":  []map[string]any{{"id": 8, "body": envDigest, "member_count": 3}},
 		"related_tasks": []map[string]any{{"source_task_id": 9, "recent_facts": []map[string]any{{"id": 10, "summary": envRelated}}}},
-		"coverage":      map[string]any{"pct": 40},
+		"unlocked_chains": []map[string]any{{
+			"rule_id": "capability_pivot", "priority": 1, "host": "app.example.test",
+			"summary": envChain, "prerequisites": []string{"held capability"},
+			"next_step": "verify the pivot", "evidence_ids": []int64{6}, "provenance": "derived",
+		}},
+		"coverage_frontier": map[string]any{
+			"task_mode": "coverage", "total": 4, "uncovered": 1,
+			"by_state": map[string]int{"untested": 1},
+			"cells":    []map[string]any{{"surface": "app.example.test", "risk_area": "idor", "state": "untested", "note": envFrontier}},
+			"note":     "cover uncovered cells",
+		},
+		"coverage": map[string]any{"pct": 40},
 	}
 }
 
@@ -189,7 +202,7 @@ func TestWorkerOverviewEnvelopeSplit(t *testing.T) {
 		}
 	}
 	inside, outside := splitFrames(t, out, env.nonce)
-	for _, derived := range []string{envAgentHint, envFact, envFindingSum, envDigest, envRelated, "probe the login"} {
+	for _, derived := range []string{envAgentHint, envFact, envFindingSum, envDigest, envRelated, envChain, envFrontier, "probe the login"} {
 		if !strings.Contains(inside, derived) || strings.Contains(outside, derived) {
 			t.Errorf("derived text %q is not only inside the frames", derived)
 		}
@@ -199,7 +212,7 @@ func TestWorkerOverviewEnvelopeSplit(t *testing.T) {
 			t.Errorf("%q missing outside the frames", op)
 		}
 	}
-	if strings.Contains(out, `"coverage"`) {
+	if strings.Contains(out, `"coverage":`) {
 		t.Errorf("coverage leaked into the worker overview: %q", out)
 	}
 }

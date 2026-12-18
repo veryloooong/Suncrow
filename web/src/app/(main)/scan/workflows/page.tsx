@@ -125,7 +125,7 @@ function newStageKey(): string {
   );
 }
 
-const WORKFLOW_PRESETS: { id: string; label: string; stages: StageDefinition[] }[] = [
+const WORKFLOW_PRESETS = [
   {
     id: "web-baseline",
     label: "Web baseline",
@@ -541,7 +541,7 @@ const WORKFLOW_PRESETS: { id: string; label: string; stages: StageDefinition[] }
       },
     ],
   },
-];
+] as const;
 
 type StageNodeData = { stage: EditableStage; index: number };
 type StageFlowNode = Node<StageNodeData, "stage">;
@@ -1926,7 +1926,12 @@ function defaultStages(): StageDefinition[] {
   ];
 }
 
-function toEditableStage(stage: StageDefinition): EditableStage {
+function toEditableStage(
+  stage: Omit<StageDefinition, "depends_on" | "params"> & {
+    depends_on?: readonly string[];
+    params?: Readonly<Record<string, unknown>>;
+  },
+): EditableStage {
   return {
     key: newStageKey(),
     id: stage.id,

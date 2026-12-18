@@ -83,7 +83,7 @@ function Row({
           </div>
         </button>
         <Badge variant="outline">{t("Traffic evidence {count}", { count: f.traffic_count ?? 0 })}</Badge>
-        {(f.assets?.length ?? 0) > 0 || Boolean(f.asset_refs?.some((ref) => ref.plane !== "external")) ? (
+        {(f.assets?.length ?? 0) > 0 || f.asset_refs?.some((ref) => ref.plane !== "external") ? (
           <div className="hidden shrink-0 flex-wrap justify-end gap-1 sm:flex">
             {f.assets?.slice(0, 2).map((a) => (
               <code

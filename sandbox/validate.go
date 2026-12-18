@@ -57,13 +57,18 @@ func IsForbiddenEnvName(name string) bool {
 }
 
 // isReservedEnvName reports whether name is set by the worker itself (proxy
-// routing, PATH) or makes a shell, the loader or Python run code the command did
-// not ask for (LD_*, BASH_ENV, ENV, GCONV_PATH, PYTHONPATH). A request may not
-// set these in either backend.
+// routing, TLS trust, PATH, where Python reads bytecode) or makes a shell, the
+// loader or Python run code the command did not ask for (LD_*, BASH_ENV, ENV,
+// GCONV_PATH, PYTHONPATH). A request may not set these in either backend: the
+// panel's own proxy and CA variables name panel paths that do not exist in the
+// worker, and with the recorder sidecar on the worker's TLS trust must stay the
+// recorder's.
 func isReservedEnvName(name string) bool {
 	u := strings.ToUpper(name)
 	switch u {
 	case "PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS",
+		"PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
 		"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "PROMPT_COMMAND",
 		"GCONV_PATH", "GLIBC_TUNABLES", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
 		"NODE_OPTIONS", "PERL5OPT", "PERL5LIB", "RUBYOPT", "JAVA_TOOL_OPTIONS",
@@ -155,6 +160,28 @@ func ValidateExecRequest(req *ExecRequest) error {
 	req.droppedScope = append(d1, d2...)
 	if joinedLen(req.ScopeDomains) > MaxScopeBytes || joinedLen(req.ScopeCIDRs) > MaxScopeBytes {
 		return fmt.Errorf("%w: scope lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
+	}
+	// Operator deny rules are validated strictly: an entry that cannot be
+	// parsed is a 400, never a silent drop that widens egress.
+	if len(req.DenyDomains) > MaxScopeEntries || len(req.DenyCIDRs) > MaxScopeEntries {
+		return fmt.Errorf("%w: more than %d deny entries", ErrBadRequest, MaxScopeEntries)
+	}
+	for i, d := range req.DenyDomains {
+		c, ok := canonScopeDomain(strings.ToLower(strings.TrimPrefix(strings.TrimSpace(d), "*.")))
+		if !ok || strings.TrimSpace(c) == "" {
+			return fmt.Errorf("%w: invalid deny domain %q", ErrBadRequest, d)
+		}
+		req.DenyDomains[i] = c
+	}
+	for i, c := range req.DenyCIDRs {
+		canon, ok := canonScopeCIDR(strings.TrimSpace(c))
+		if !ok || strings.TrimSpace(canon) == "" {
+			return fmt.Errorf("%w: invalid deny CIDR %q", ErrBadRequest, c)
+		}
+		req.DenyCIDRs[i] = canon
+	}
+	if joinedLen(req.DenyDomains) > MaxScopeBytes || joinedLen(req.DenyCIDRs) > MaxScopeBytes {
+		return fmt.Errorf("%w: deny lists longer than %d bytes", ErrBadRequest, MaxScopeBytes)
 	}
 	if err := validateEgressProxyURL(req.EgressProxyURL, "http"); err != nil {
 		return err

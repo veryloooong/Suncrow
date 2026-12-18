@@ -151,7 +151,7 @@ func TestPlannerProgressWaitReferencesAndRecovery(t *testing.T) {
 					err = s.SetIntentState(ref, kind)
 				}
 			case "blocked_fact":
-				ref, err = s.AddNode("fact", map[string]any{"summary": "Fixture B unavailable", "outcome": "blocked", "evidence": "fixture log: no B supplied", "revisit_condition": "operator provides fixture B"}, 0, "confirmed", "fixture", nil)
+				ref, err = s.AddNode("fact", map[string]any{"summary": "Fixture B unavailable", "outcome": "blocked", "evidence": "fixture log: no B supplied", "revisit_condition": "operator provides fixture B", "source": "tool_output", "provenance": "recorded_activity"}, 0, "confirmed", "fixture", nil)
 			case "invented":
 				ref = 9223372036854770000
 			case "malformed_schedule":

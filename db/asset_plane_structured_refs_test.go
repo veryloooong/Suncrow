@@ -559,7 +559,9 @@ VALUES ($1,'company',$2,true,'manual')`, task.ID, companyID); err != nil {
 	input := RecordFindingInput{
 		TaskID: task.ID, ExplorationID: task.ExplorationID,
 		VulnClass: "XSS", Name: "Reflected XSS", Severity: "high",
-		Summary: "finding linked to cross-plane host", Evidence: "proof", Worker: "test",
+		Summary:     "finding linked to cross-plane host",
+		Evidence:    "GET https://finding.example/search?q=1 returned 200 with reflected payload",
+		Worker:      "test",
 		AssetRefIDs: []int64{refID},
 	}
 	recorded, err := d.Exploration(task.ExplorationID).RecordFinding(t.Context(), input)

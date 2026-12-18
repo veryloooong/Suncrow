@@ -138,6 +138,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					desc := t.Description() + mcpUntrustedNote
 					tool := t
 					if shared {
+						if sharedBrowserToolBlocked(t.Name()) {
+							continue
+						}
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
@@ -292,10 +295,19 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	// Default binding = worker (preserves prior behavior). Their runtime availability
 	// is still gated by the global capture switch (hostTools() returns them only when
 	// capture is on), so an off-capture binding simply never surfaces the tool.
-	trafficAgents, _ := json.Marshal([]string{"worker"})
+	trafficWorkerAgents, _ := json.Marshal([]string{"worker"})
+	trafficAnalysisAgents, _ := json.Marshal([]string{"worker", "planner", "mainagent", "reporter"})
+	analysisTools := map[string]bool{}
+	for _, name := range traffic.AnalysisToolNames() {
+		analysisTools[name] = true
+	}
 	for _, t := range traffic.SeedToolMetas() {
 		schema, _ := json.Marshal(t.InputSchema())
-		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
+		agents := trafficWorkerAgents
+		if analysisTools[t.Name()] {
+			agents = trafficAnalysisAgents
+		}
+		if err := pg.SeedTool(t.Name(), t.Description(), schema, agents); err != nil {
 			log.Printf("[tools] seed %s failed: %v", t.Name(), err)
 		}
 	}

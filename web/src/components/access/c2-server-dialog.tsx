@@ -89,13 +89,8 @@ export function C2ServerDialog({
       setError(t("Name and endpoint are required."));
       return;
     }
-    const hasCredentialInput = Boolean(
-      form.cert.trim() || form.key.trim() || form.ca.trim() || form.token.trim(),
-    );
-    if (
-      hasCredentialInput &&
-      (!form.cert.trim() || !form.key.trim() || !form.ca.trim() || !form.token.trim())
-    ) {
+    const hasCredentialInput = Boolean(form.cert.trim() || form.key.trim() || form.ca.trim() || form.token.trim());
+    if (hasCredentialInput && (!form.cert.trim() || !form.key.trim() || !form.ca.trim() || !form.token.trim())) {
       setError(t("Client certificate, private key, CA and operator token must be provided together."));
       return;
     }
@@ -205,9 +200,7 @@ export function C2ServerDialog({
                 ? t(
                     "A credential is already stored. Leave all fields empty to keep it, or replace the complete bundle.",
                   )
-                : t(
-                    "Paste the operator certificate, key, CA and Sliver operator token. They are write-only.",
-                  )}
+                : t("Paste the operator certificate, key, CA and Sliver operator token. They are write-only.")}
             </p>
             <div className="mt-3 grid gap-2">
               <Textarea

@@ -170,6 +170,10 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+	// taskReady overrides the per-task runnable predicate. Without it ReadyFor
+	// asks the planner/worker resolver; the server installs it to make triage
+	// tasks depend on the mainagent provider instead of planner/worker.
+	taskReady func(t *Task) bool
 }
 
 type taskRuntime struct {
@@ -251,6 +255,10 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 		info.ResolveScope = func() ([]string, []string) {
 			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
+		}
+		info.ResolveDeny = func() ([]string, []string) {
+			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
+			return fresh.DenyDomains, fresh.DenyCIDRs
 		}
 	}
 	return agent.WithSandboxRunInfo(ctx, info)
@@ -921,6 +929,10 @@ func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
 // Ready() / the llm_configured indicator). Called once at startup.
 func (e *Engine) SetReadiness(fn func() bool) { e.readiness = fn }
 
+// SetTaskReadiness installs the per-task runnable predicate used by ReadyFor.
+// Called once at startup before any task loop runs.
+func (e *Engine) SetTaskReadiness(fn func(t *Task) bool) { e.taskReady = fn }
+
 // SetAgentResolver installs a per-task planner/worker resolver (wired by the server).
 // Called once at startup before any task loop runs, so no lock is needed on reads.
 func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
@@ -959,6 +971,9 @@ func (e *Engine) Ready() bool {
 // An explicit task profile chain can be runnable even when no global default
 // provider is configured, so task status must not rely on Ready alone.
 func (e *Engine) ReadyFor(t *Task) bool {
+	if e.taskReady != nil {
+		return e.taskReady(t)
+	}
 	p, w := e.snapshotFor(t)
 	return p != nil && w != nil
 }
@@ -967,6 +982,9 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if t != nil && t.TaskMode == db.TaskModeTriage {
+		return // triage tasks run the restricted host-side triage runner, never planner/worker loops
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (SUNCROW_SANDBOX=required)", t.ID)
@@ -1095,6 +1113,9 @@ func (e *Engine) plannerGateContext(ctx context.Context, t *Task, wait time.Dura
 }
 
 func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
+	if t.TaskMode == db.TaskModeTriage {
+		return
+	}
 	interval := plannerHeartbeatInterval(t)
 	// Heartbeat deadlines are independent of edge traffic. Quiet-mode skips
 	// cannot keep postponing the periodic supervision of an otherwise idle task.
@@ -1363,6 +1384,9 @@ func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, lab
 }
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
+	if t.TaskMode == db.TaskModeTriage {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -1630,7 +1654,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// The hard-fallback cancel of task-timeout settlement (not pause, not kill) cancelled
 	// this run → classify it as exhausted (settled), not mislabeled blocked. By then the worker has usually written its result back during the settlement phase.
 	if ectx.Err() != nil && e.isSettling(t.ID) {
-		if err := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); err != nil {
+		if err := t.Store.SettleIntentClaimExhausted(intent.ID, token, "task_settling"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to persist the timeout-settlement state: %v", name, t.ID, intent.ID, err)
 		}
 		log.Printf("[worker %s] task %s intent #%d ended by task-timeout settlement (exhausted), wrote back %s", name, t.ID, intent.ID, wrote)
@@ -1670,19 +1694,24 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// Terminal routing: hitting the turn cap is not completion. max_turns → exhausted
 	// (so the planner knows this direction was tried but not truly finished and needs a different angle, instead of skipping it forever as covered); error → blocked; normal → done.
 	state := "done"
+	exhaustedReason := ""
 	switch {
 	case err != nil:
 		state = "blocked"
 	case reason == harness.ReasonMaxTurns:
 		state = "exhausted"
+		exhaustedReason = "max_turns"
 		log.Printf("[worker %s] intent %d hit the turn cap (exhausted), wrote back %s", name, intent.ID, wrote)
 	case reason == harness.ReasonTimeout:
 		state = "exhausted"
+		exhaustedReason = "timeout"
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
 	}
 	var stateErr error
 	if state == "blocked" && isTaskLLMChainExhausted(err) {
 		stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedLLMQuota)
+	} else if state == "exhausted" {
+		stateErr = t.Store.SettleIntentClaimExhausted(intent.ID, token, exhaustedReason)
 	} else {
 		stateErr = t.Store.SettleIntentClaim(intent.ID, token, state)
 	}

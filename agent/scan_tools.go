@@ -154,6 +154,9 @@ func (t *ToolSet) createScanJobTool() actool.CoreTool {
 			"wait_seconds": intp("optional 0-300: wait this long for a terminal status before returning (polling); 0 returns after starting"),
 		}, "scope"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if err := t.refuseInTriage("create_scan_job"); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if t.taskID <= 0 {
 				return actool.Errorf("create_scan_job requires a task context; scans are always attributed to the current task"), nil
 			}

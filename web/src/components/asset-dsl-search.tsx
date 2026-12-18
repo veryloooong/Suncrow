@@ -298,16 +298,19 @@ export function AssetDslSearch({
   const [selIdx, setSelIdx] = React.useState(0);
   const [open, setOpen] = React.useState(false);
 
-  const refresh = React.useCallback((val: string, pos: number) => {
-    if (!dsl) {
-      setOpen(false);
-      return;
-    }
-    const suggs = getDslSuggestions(val, pos);
-    setSuggestions(suggs);
-    setSelIdx(0);
-    setOpen(suggs.length > 0);
-  }, [dsl]);
+  const refresh = React.useCallback(
+    (val: string, pos: number) => {
+      if (!dsl) {
+        setOpen(false);
+        return;
+      }
+      const suggs = getDslSuggestions(val, pos);
+      setSuggestions(suggs);
+      setSelIdx(0);
+      setOpen(suggs.length > 0);
+    },
+    [dsl],
+  );
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;

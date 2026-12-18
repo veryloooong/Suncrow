@@ -10,10 +10,7 @@ import { formatShortDateTime } from "@/lib/format";
 import type { ScanJobStatus, ScanNodeStatus, ScanTargetSource } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export const SCAN_JOB_STATUS_META: Record<
-  ScanJobStatus,
-  { label: string; className: string; dot: string; progress: number }
-> = {
+export const SCAN_JOB_STATUS_META = {
   draft: { label: "Draft", className: "bg-muted text-muted-foreground", dot: "bg-muted-foreground", progress: 0 },
   queued: {
     label: "Queued",
@@ -58,7 +55,7 @@ export const SCAN_JOB_STATUS_META: Record<
     progress: 100,
   },
   failed: { label: "Failed", className: "bg-destructive/10 text-destructive", dot: "bg-destructive", progress: 100 },
-};
+} as const satisfies Record<ScanJobStatus, { label: string; className: string; dot: string; progress: number }>;
 
 export function ScanStatusBadge({ status, className }: { status: ScanJobStatus; className?: string }) {
   const meta = SCAN_JOB_STATUS_META[status] ?? SCAN_JOB_STATUS_META.draft;
@@ -70,7 +67,7 @@ export function ScanStatusBadge({ status, className }: { status: ScanJobStatus; 
   );
 }
 
-const NODE_STATUS_META: Record<ScanNodeStatus, { label: string; className: string; dot: string }> = {
+const NODE_STATUS_META = {
   unknown: { label: "Unknown", className: "bg-muted text-muted-foreground", dot: "bg-muted-foreground" },
   online: {
     label: "Online",
@@ -79,7 +76,7 @@ const NODE_STATUS_META: Record<ScanNodeStatus, { label: string; className: strin
   },
   degraded: { label: "Degraded", className: "bg-amber-500/10 text-amber-600 dark:text-amber-400", dot: "bg-amber-500" },
   offline: { label: "Offline", className: "bg-destructive/10 text-destructive", dot: "bg-destructive" },
-};
+} as const satisfies Record<ScanNodeStatus, { label: string; className: string; dot: string }>;
 
 export function ScanNodeStatusBadge({ status }: { status: ScanNodeStatus }) {
   const meta = NODE_STATUS_META[status] ?? NODE_STATUS_META.unknown;
@@ -91,13 +88,13 @@ export function ScanNodeStatusBadge({ status }: { status: ScanNodeStatus }) {
   );
 }
 
-const SOURCE_LABELS: Record<ScanTargetSource, string> = {
+const SOURCE_LABELS = {
   manual: "Manual",
   asset_library: "Asset library",
   fofa: "FOFA",
   scopesentry: "ScopeSentry",
   ai: "AI",
-};
+} as const satisfies Record<ScanTargetSource, string>;
 
 export function ScanSourceBadge({ source }: { source: ScanTargetSource }) {
   return (

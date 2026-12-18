@@ -13,6 +13,7 @@ import type {
   Stats,
   Task,
   TaskConstraint,
+  TaskCoverageGapKind,
   TaskGoal,
   TaskNode,
   TaskScopeRow,
@@ -25,7 +26,11 @@ export type TaskCoverage = {
   tested: number;
   pct: number | null;
   by_type: { type: string; total: number; tested: number }[];
-  gaps?: { kind: string; surface?: string; risk_area: string }[];
+  gaps?: {
+    kind: TaskCoverageGapKind;
+    surface?: string;
+    risk_area: string;
+  }[];
   completeness?: { complete: boolean; state: string; caveat: string };
 };
 

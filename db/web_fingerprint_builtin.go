@@ -436,6 +436,16 @@ func (d *DB) seedBuiltinWebFingerprints() error {
 	if v, _, _ := d.GetSetting("web_fingerprint_builtin_version"); v == builtinFingerprintVersion {
 		return nil
 	}
+	// A partial migration set can legitimately run before the migration that
+	// creates this table. Leave the table and version setting untouched so a
+	// later complete Open seeds it.
+	exists, err := d.tableExists("web_fingerprint_rules")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
 	for _, r := range builtinFingerprintRules {
 		name := "builtin/" + r.name
 		priority := r.priority

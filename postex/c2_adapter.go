@@ -16,17 +16,17 @@ import (
 // The panel-to-adapter protocol is newline-delimited JSON over a Unix socket.
 // Credentials ride in the request and are never persisted by the adapter.
 type adapterRequest struct {
-	ID          string           `json:"id"`
-	Op          string           `json:"op"`
-	Target      C2Target         `json:"target"`
-	SessionKind string           `json:"session_kind,omitempty"`
-	ExternalID  string           `json:"external_id,omitempty"`
-	TargetOS    string           `json:"target_os,omitempty"`
-	Spec        TaskSpec         `json:"spec,omitempty"`
+	ID          string          `json:"id"`
+	Op          string          `json:"op"`
+	Target      C2Target        `json:"target"`
+	SessionKind string          `json:"session_kind,omitempty"`
+	ExternalID  string          `json:"external_id,omitempty"`
+	TargetOS    string          `json:"target_os,omitempty"`
+	Spec        TaskSpec        `json:"spec,omitempty"`
 	Listener    *C2ListenerSpec `json:"listener,omitempty"`
 	Payload     *C2PayloadSpec  `json:"payload,omitempty"`
-	TaskID      string           `json:"task_id,omitempty"`
-	Kind        string           `json:"kind,omitempty"`
+	TaskID      string          `json:"task_id,omitempty"`
+	Kind        string          `json:"kind,omitempty"`
 }
 
 type adapterResponse struct {
@@ -49,12 +49,18 @@ type SocketC2Adapter struct {
 	seq        atomic.Uint64
 }
 
+// Configured reports whether an adapter socket was provided. A configured
+// socket may still be unreachable; an empty path is a deployment error.
+func (a *SocketC2Adapter) Configured() bool {
+	return a != nil && strings.TrimSpace(a.SocketPath) != ""
+}
+
 func NewSocketC2Adapter(path string) *SocketC2Adapter {
 	return &SocketC2Adapter{SocketPath: strings.TrimSpace(path), Timeout: 45 * time.Second}
 }
 
 func (a *SocketC2Adapter) call(ctx context.Context, req adapterRequest) (*adapterResponse, error) {
-	if a == nil || strings.TrimSpace(a.SocketPath) == "" {
+	if !a.Configured() {
 		return nil, ErrC2NotConfigured
 	}
 	if req.ID == "" {

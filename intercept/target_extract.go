@@ -42,7 +42,14 @@ var noTargetTools = toolSet(
 	"list_task_worker_traces", "search_task_worker_traces", "get_task_node_detail",
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
+	// finding-case grouping reads/writes the platform's own case records and
+	// never contacts a target.
+	"list_finding_cases", "get_finding_case", "merge_findings_into_case",
+	"update_finding_case_report", "review_finding_case", "detach_finding_case_member",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
+	// task-scoped asset priority records: inputs are scores, filters and
+	// justifications, not network targets.
+	"list_priority_entries", "get_priority_explanation", "record_priority_decision",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
@@ -50,6 +57,10 @@ var noTargetTools = toolSet(
 	"ask_operator",
 	// recorded traffic
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
+	// recorded-traffic analysis: reads stored exchanges only, sends no request
+	"traffic_surface", "traffic_signals", "traffic_access_gaps",
+	"traffic_object_flow", "traffic_ai_surface", "traffic_blind_diff",
+	"traffic_identity_diff",
 )
 
 func toolSet(names ...string) map[string]bool {

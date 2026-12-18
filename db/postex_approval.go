@@ -141,10 +141,10 @@ WHERE a.status='awaiting_approval'
 	}
 	type pendingAction struct {
 		id, sessionID, taskID, companyID, assetID, authorizationID int64
-		targetHost, riskTier, networkPath                  string
-		policyEpoch                                        int64
-		status, approver                                   string
-		decidedAt                                          time.Time
+		targetHost, riskTier, networkPath                          string
+		policyEpoch                                                int64
+		status, approver                                           string
+		decidedAt                                                  time.Time
 	}
 	var items []pendingAction
 	for rows.Next() {
@@ -537,4 +537,3 @@ WHERE s.id=$1 AND s.status='closing'
   )`, sessionID)
 	return err
 }
-

@@ -73,7 +73,7 @@ func (h *agentServiceHandler) Execute(args []string, requests <-chan svc.ChangeR
 			WorkerRunner: func(ctx context.Context) (http.Handler, error) {
 				return linkWorkerRunner(ctx, *dataDir)
 			},
-			Pivot:           pivotOpts,
+			Pivot: pivotOpts,
 		})
 	}()
 

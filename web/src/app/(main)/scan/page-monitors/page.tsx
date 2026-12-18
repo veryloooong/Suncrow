@@ -305,11 +305,7 @@ export default function PageMonitorsPage() {
                 />
               </div>
               <label htmlFor="pm-enabled" className="flex items-center gap-2 pt-6 text-sm">
-                <Checkbox
-                  id="pm-enabled"
-                  checked={enabled}
-                  onCheckedChange={(v) => setEnabled(v === true)}
-                />
+                <Checkbox id="pm-enabled" checked={enabled} onCheckedChange={(v) => setEnabled(v === true)} />
                 {t("Enabled")}
               </label>
             </div>

@@ -6,7 +6,7 @@ import (
 )
 
 func TestSafePurgePathRejectsBroadPaths(t *testing.T) {
-	for _, raw := range []string{"", "/", "/var", filepath.VolumeName("/") } {
+	for _, raw := range []string{"", "/", "/var", filepath.VolumeName("/")} {
 		if raw == "" {
 			continue
 		}

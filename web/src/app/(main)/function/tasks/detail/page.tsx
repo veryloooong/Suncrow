@@ -60,7 +60,6 @@ import { SessionsTab } from "./_tabs/sessions-tab";
 
 const TABS = [
   { value: "sessions", label: t("Sessions") },
-  { value: "access", label: t("Access") },
   { value: "overview", label: t("Overview") },
   { value: "graph", label: t("Exploration graph") },
   { value: "broadcast", label: t("Broadcast") },
@@ -68,6 +67,7 @@ const TABS = [
   { value: "retests", label: t("Retests") },
   { value: "assets", label: t("Test assets") },
   { value: "credentials", label: t("Credentials") },
+  { value: "access", label: t("Access") },
   { value: "coverage", label: t("Asset coverage") },
   { value: "execution", label: t("Remote egress") },
   { value: "intercept", label: t("Interception approval") },
@@ -548,9 +548,6 @@ function TaskDetailInner() {
         <TabsContent value="sessions" className="mt-0 flex min-h-0 flex-1 flex-col">
           <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
         </TabsContent>
-        <TabsContent value="access" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AccessTab taskId={id} />
-        </TabsContent>
         <TabsContent value="overview" className="mt-0 flex min-h-0 flex-1 flex-col">
           <OverviewTab taskId={id} />
         </TabsContent>
@@ -571,6 +568,9 @@ function TaskDetailInner() {
         </TabsContent>
         <TabsContent value="credentials" className="mt-0 flex min-h-0 flex-1 flex-col">
           <CredentialsTab taskId={id} />
+        </TabsContent>
+        <TabsContent value="access" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <AccessTab taskId={id} />
         </TabsContent>
         <TabsContent value="coverage" className="mt-0 flex min-h-0 flex-1 flex-col">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />

@@ -77,6 +77,7 @@ type Task struct {
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	TaskMode             string                 `json:"task_mode"`              // goal (default), coverage, or triage (finding organization only)
 	BudgetTokens         int64                  `json:"budget_tokens"`          // per-task override: 0=inherit, -1=unlimited, >0=cap
 	BudgetTurns          int64                  `json:"budget_turns"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
@@ -299,6 +300,7 @@ type Manager struct {
 	pg            *pgdb.DB
 	assets        *pgdb.AssetStore
 	traffic       *traffic.Traffic // process-wide recording proxy (may be nil)
+	recordingTask func()           // clears this manager's recording-proxy URL signer
 	enrich        *enrich.Engine   // engine-side asset auto-completion (DNS/HTTP)
 	geoip         *geoip.Resolver  // optional country enrichment for asset rankings
 	geoipMu       sync.Mutex       // serializes update/reload/close
@@ -584,6 +586,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			m.recordingTask = agent.RegisterRecordingProxyTaskURL(tr.TaskProxyURL)
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind SUNCROW_TAMPER_HOOKS_ENABLED=1
 			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
@@ -1105,6 +1108,10 @@ func (m *Manager) Close() error {
 	if m.geoipCancel != nil {
 		m.geoipCancel()
 	}
+	if m.recordingTask != nil {
+		m.recordingTask()
+		m.recordingTask = nil
+	}
 	if m.traffic != nil {
 		m.traffic.Close()
 	}
@@ -1156,6 +1163,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		PlanQuietMode:   pt.PlanQuietMode,
 		CoverageEnabled: pt.CoverageEnabled,
+		TaskMode:        pt.TaskMode,
 		BudgetTokens:    pt.BudgetTokens,
 		BudgetTurns:     pt.BudgetTurns,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),

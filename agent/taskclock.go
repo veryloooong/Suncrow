@@ -137,3 +137,17 @@ func plannerTimeBudgetBlock(tc TaskClock, now time.Time) string {
 	}
 	return fmt.Sprintf("\n\n[Task time budget]: remaining_seconds=%d.", rem)
 }
+
+// workerBudgetBlock turns the run's effective wall-clock budget into a concrete
+// number for the worker prompt, so it can judge whether a probe fits instead of
+// only reading an abstract "stay within budget" instruction.
+func workerBudgetBlock(maxDur time.Duration) string {
+	if maxDur <= 0 {
+		return ""
+	}
+	secs := int64(maxDur / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	return fmt.Sprintf("\n\n[Numeric wall-clock budget]: this run has at most %d seconds of wall-clock budget remaining (clamped by the task deadline). Before starting any command or probe, check it can finish well within those %d seconds; when less than 25%% remains, stop opening new work and land the facts and findings you already have.", secs, secs)
+}

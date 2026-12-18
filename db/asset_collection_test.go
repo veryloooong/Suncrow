@@ -240,14 +240,27 @@ func TestCollectionBackfillCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	orphanURL := fmt.Sprintf("https://backfill-orphan-%d.example.com/", suffix)
+	orphanHTTPID, err := as.UpsertHTTPService(UpsertHTTPServiceReq{URL: orphanURL})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ipID, err := as.UpsertIP(UpsertIPReq{IP: fmt.Sprintf("198.51.100.%d", suffix%200+10)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = d.Exec(`DELETE FROM assets WHERE id = ANY($1::bigint[])`, []int64{dnsID, httpID, ipID})
+		_, _ = d.Exec(`DELETE FROM assets WHERE id = ANY($1::bigint[])`, []int64{dnsID, httpID, orphanHTTPID, ipID})
 		_, _ = d.Exec(`DELETE FROM companies WHERE id=$1`, companyID)
 	})
+	task, err := d.CreateTask(fmt.Sprintf("backfill-http-%d", suffix), "backfill test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	if _, err := d.Exec(`UPDATE assets SET task_ids=ARRAY[$2::bigint] WHERE id=$1`, httpID, task.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	domainIdentityID, err := as.UpsertRootDomain(UpsertRootDomainReq{
 		Domain: fmt.Sprintf("rdap-backfill-%d.example.com", suffix),
@@ -261,14 +274,14 @@ func TestCollectionBackfillCandidates(t *testing.T) {
 	if _, err := d.Exec(`
 UPDATE assets SET company_id=$1, company_source='explicit'
 WHERE id = ANY($2::bigint[])`,
-		companyID, []int64{dnsID, httpID, ipID, domainIdentityID}); err != nil {
+		companyID, []int64{dnsID, httpID, orphanHTTPID, ipID, domainIdentityID}); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, item := range []struct {
 		kind string
 		id   int64
-	}{{"dns", dnsID}, {"http", httpID}, {"identity", ipID}} {
+	}{{"dns", dnsID}, {"http", httpID}, {"http", orphanHTTPID}, {"identity", ipID}} {
 		if err := completion.Reset(item.kind, item.id); err != nil {
 			t.Fatal(err)
 		}
@@ -291,6 +304,9 @@ WHERE asset_id=$1 AND kind=$2`, item.id, item.kind); err != nil {
 	}
 	if !containsID(httpIDs, httpID) {
 		t.Fatalf("http candidates = %v, want %d", httpIDs, httpID)
+	}
+	if containsID(httpIDs, orphanHTTPID) {
+		t.Fatalf("http candidates = %v, must exclude asset without a live task %d", httpIDs, orphanHTTPID)
 	}
 	if !containsID(identity, ipID) {
 		t.Fatalf("identity candidates = %v, want %d", identity, ipID)

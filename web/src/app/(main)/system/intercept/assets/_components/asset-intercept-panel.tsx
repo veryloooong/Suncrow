@@ -63,7 +63,7 @@ const KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntries(
   KIND_OPTIONS.map((o) => [o.value, o.label]),
 ) as Record<AssetInterceptKind, string>;
 
-const KIND_GROUPS = ["Exact match", "Fuzzy match", "CIDR"];
+const KIND_GROUPS = ["Exact match", "Fuzzy match", "CIDR"] as const;
 
 function KindBadge({ kind }: { kind: AssetInterceptKind }) {
   const fuzzy = kind.startsWith("fuzzy_");

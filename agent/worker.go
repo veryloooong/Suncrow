@@ -238,17 +238,33 @@ func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 // only reads from ALL_PROXY, not HTTP(S)_PROXY) works in the capture-off path.
 // Empty proxyAddr → nil (direct, unchanged env).
 //
-// With a MITM CA (capture on) the proxy URL carries the pace marker userinfo
-// (egress.MarkProxyURL): the recording proxy then paces this connection's
-// requests by the noise profile. Only Bash gets the marker; WebFetch, the http
-// custom tools and enrich keep the plain URL, since egress paces them already.
-// The global proxy (capture off) is left as configured.
+// With a MITM CA (capture on) the proxy URL carries a signed task attribution
+// credential and the pace marker when a task id is known; the recording proxy
+// then paces this connection and attributes every request/tunnel flow to that
+// task. The pace-only marker remains the fallback when no task id is present.
+// Only Bash uses the pace marker; WebFetch, the http custom tools and enrich
+// are already paced by egress, so they carry only a signed task marker when
+// applicable. The global proxy (capture off) is left as configured.
 func proxyEnv(proxyAddr, caCert string) []string {
+	return proxyEnvForTask(proxyAddr, caCert, 0)
+}
+
+func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
 	if proxyAddr == "" {
 		return nil
 	}
 	if caCert != "" {
-		proxyAddr = egress.MarkProxyURL(proxyAddr)
+		marked := ""
+		if taskID > 0 {
+			signed := RecordingProxyTaskURLFor(proxyAddr, strconv.FormatInt(taskID, 10), true)
+			if signed != "" && signed != proxyAddr {
+				marked = signed
+			}
+		}
+		if marked == "" {
+			marked = egress.MarkProxyURL(proxyAddr)
+		}
+		proxyAddr = marked
 	}
 	env := []string{
 		"HTTP_PROXY=" + proxyAddr, "HTTPS_PROXY=" + proxyAddr,
@@ -594,11 +610,18 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
+	if c, ok := w.findingRecorder.(TrafficCaptureChecker); ok {
+		tsx.SetTrafficProofChecker(c.TrafficExists)
+	}
+	if c, ok := w.findingRecorder.(TaskTrafficCaptureChecker); ok {
+		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
+	}
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
+	tsx.SetTaskMode(resolveTaskMode(as, taskID))
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
 	}
@@ -618,7 +641,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
 	// are kept as usual.
 	base = append(base, defaultToolsExceptForTask(ctx, w.workDir, taskID, "MultiEdit", "Glob", "Grep")...)
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, TaskMode: tsx.TaskMode()})
 	gateTraffic := w.gateTraffic
 	ctx = WithGateConstantHooks(ctx, GateConstantHooks{
 		Traffic: gateTraffic,
@@ -690,16 +713,18 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
-	dynamicTail += "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
-	system, boundary := assembleWorkerSystem(staticPart, dynamicTail, def, cachePrefixEnabled())
 	// The task-level deadline (injected via ctx) clamps this run's wall-clock budget +
-	// decides the wrap-up prompt (see taskclock.go).
+	// decides the wrap-up prompt (see taskclock.go). Resolve the numeric budget
+	// before assembling the system prompt so the worker sees the actual seconds.
 	tc := taskClockFrom(ctx)
 	effBudget := w.runTimeout
 	if seedCap := seedBudgetCapFrom(ctx); seedCap > 0 && (effBudget <= 0 || seedCap < effBudget) {
 		effBudget = seedCap
 	}
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, effBudget)
+	dynamicTail += workerBudgetBlock(maxDur)
+	dynamicTail += "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
+	system, boundary := assembleWorkerSystem(staticPart, dynamicTail, def, cachePrefixEnabled())
 	settle := wrapupSettlement("worker", []string{"Bash"})
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("worker", []string{"Bash"}, clamped)
@@ -730,7 +755,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
+		BashEnv:    append(proxyEnvForTask(w.proxyAddr, w.proxyCACert, taskID), taskEnv(taskID)),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;

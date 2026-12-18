@@ -118,6 +118,7 @@ in Chinese.
 | [`bubblewrap-backend-plan.md`](bubblewrap-backend-plan.md) | Bubblewrap execution-backend plan; superseded by the Docker sandbox. | Historical |
 | [`sandbox-runtime-evaluation.md`](sandbox-runtime-evaluation.md) | Sandbox runtime comparison and decision rationale. | Historical / Research |
 | [`ai-pr-review-technology.md`](ai-pr-review-technology.md) | REA analysis and proposed AI PR-review integration. | Proposal |
+| [`artex-benchmark-evaluation.zh-CN.md`](artex-benchmark-evaluation.zh-CN.md) | Commit-level evaluation of RuoJi6/ARTEX, BaaRai/ARTEX and jiwoochris/artex-global for ideas Suncrow can adopt. | Research |
 
 ## Component READMEs
 

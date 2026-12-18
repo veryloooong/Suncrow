@@ -65,6 +65,9 @@ type mcpToolDef struct {
 // MCP access immediately. Tools never mutate data.
 func (s *Server) mcpServer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s.denyMCPBySource(w, r) {
+		return
+	}
 	switch r.Method {
 	case http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent)
@@ -752,6 +755,7 @@ func (s *Server) mcpListFindings(args json.RawMessage) (any, error) {
 	for _, f := range fs {
 		items = append(items, mcpRedactFinding(findingFromDB(f, assets)))
 	}
+	s.attachFindingCaseIDs(items)
 	return map[string]any{
 		"items":     items,
 		"total":     total,
@@ -782,7 +786,9 @@ func (s *Server) mcpGetFinding(args json.RawMessage) (any, error) {
 		return nil, errors.New("finding not found")
 	}
 	assets := s.resolveAssetIDs(f.AssetIDs)
-	return mcpRedactFinding(findingFromDB(f, assets)), nil
+	dto := mcpRedactFinding(findingFromDB(f, assets))
+	s.attachFindingCaseID(&dto)
+	return dto, nil
 }
 
 func (s *Server) mcpAssetPlaneStore() (*db.AssetPlaneStore, error) {

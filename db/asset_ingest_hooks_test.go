@@ -9,13 +9,9 @@ import (
 
 // PG test: needs SUNCROW_PG_DSN; skipped without a database.
 func TestAssetIngestHooksOutboxPG(t *testing.T) {
-	dsn, _, err := DSN()
+	d, err := Open(scratchDSN(t, "asset_ingest_hooks"))
 	if err != nil {
 		SkipPGUnavailable(t, err)
-	}
-	d, err := Open(dsn)
-	if err != nil {
-		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
 

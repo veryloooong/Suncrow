@@ -18,12 +18,7 @@ import { scopeFromLines } from "./scan-shared";
 
 type Placement = "local_only" | "local_first" | "auto";
 
-const PLACEMENTS: {
-  value: Placement;
-  label: string;
-  description: string;
-  icon: typeof ServerIcon;
-}[] = [
+const PLACEMENTS = [
   {
     value: "local_only",
     label: "Local node only",
@@ -42,7 +37,12 @@ const PLACEMENTS: {
     description: "Lets the scheduler pick any online node.",
     icon: NetworkIcon,
   },
-];
+] as const satisfies readonly {
+  value: Placement;
+  label: string;
+  description: string;
+  icon: typeof ServerIcon;
+}[];
 
 export function ScanFormSection({
   icon: Icon,

@@ -11,11 +11,11 @@ import type {
   Asset,
   AssetSourceAccount,
   AssetSourceConfig,
+  AssetSourceKind,
   AssetSourceQuery,
   AssetSourceRefreshPlan,
   AssetSourceRun,
   AssetSourceRunItem,
-  AssetSourceKind,
   Audit,
   Company,
   Conversation,
@@ -38,11 +38,11 @@ import type {
   PageMonitor,
   PromptVar,
   PromptVersion,
+  ScanContent,
   ScanEnginePack,
   ScanJob,
   ScanNode,
   ScanProfile,
-  ScanContent,
   ScanSchedule,
   SessionTokenUsage,
   Settings,
@@ -5357,11 +5357,11 @@ for (const node of scanNodes) {
     hw.disk_total_bytes && hw.disk_free_bytes != null
       ? Math.round((hw.disk_free_bytes / hw.disk_total_bytes) * 100)
       : 0;
-  const effective = node.status === "offline" ? 0 : Math.max(1, Math.min(node.max_concurrency, (hw.cpu_cores ?? 2) * 2));
+  const effective =
+    node.status === "offline" ? 0 : Math.max(1, Math.min(node.max_concurrency, (hw.cpu_cores ?? 2) * 2));
   node.health = {
     expected_version: MOCK_SCAN_NODE_VERSION,
-    version_drift:
-      node.version.replace(/^v/, "") !== MOCK_SCAN_NODE_VERSION.replace(/^v/, ""),
+    version_drift: node.version.replace(/^v/, "") !== MOCK_SCAN_NODE_VERSION.replace(/^v/, ""),
     control_plane_drift: false,
     effective_concurrency: effective,
     configured_concurrency: node.max_concurrency,
@@ -6069,7 +6069,15 @@ export const fofaRuns: AssetSourceRun[] = [
 
 export const fofaRunItems: AssetSourceRunItem[] = [
   ["https://www.globex.dev", "www.globex.dev", "globex.dev", "203.0.113.40", 443, "Globex Labs", "Caddy"],
-  ["https://portal.globex.dev", "portal.globex.dev", "globex.dev", "203.0.113.40", 443, "Globex Partner Portal", "Vercel"],
+  [
+    "https://portal.globex.dev",
+    "portal.globex.dev",
+    "globex.dev",
+    "203.0.113.40",
+    443,
+    "Globex Partner Portal",
+    "Vercel",
+  ],
   ["https://api.globex.dev", "api.globex.dev", "globex.dev", "203.0.113.41", 443, "", "Kong"],
   ["https://status.globex.dev", "status.globex.dev", "globex.dev", "198.51.100.50", 443, "Globex Status", "Cloudflare"],
 ].map(([host, domain, root, ip, port, title, server], index) => ({

@@ -256,6 +256,10 @@ func (g *StatefulTargetGuard) AcquireMutationLease(taskID, host string, intentID
 // AcquireMutationLeaseStatus behaves like AcquireMutationLease and also returns
 // the full LeaseStatus for diagnostics and conflict reporting.
 func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, intentID int64) (bool, LeaseStatus) {
+	return g.acquireMutationLeaseStatusCtx(context.Background(), taskID, host, intentID)
+}
+
+func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context, taskID, host string, intentID int64) (bool, LeaseStatus) {
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" || intentID <= 0 {
 		return true, LeaseStatus{}
 	}
@@ -265,6 +269,16 @@ func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, in
 	defer g.mu.Unlock()
 	now := g.clockNow()
 	ttl := g.effectiveTTL()
+
+	if ctx != nil && ctx.Err() != nil {
+		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
+			return false, buildLeaseStatus(chost, entry, now, ttl)
+		}
+		return false, LeaseStatus{
+			Host:       chost,
+			TTLSeconds: int64(ttl / time.Second),
+		}
+	}
 
 	if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 		if entry.intentID == intentID {
@@ -295,6 +309,71 @@ func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, in
 	}
 	g.leases[key] = entry
 	return true, buildLeaseStatus(chost, entry, now, ttl)
+}
+
+func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts []string, intentID int64) (bool, string, LeaseStatus) {
+	if g == nil || taskID == "" || intentID <= 0 || len(hosts) == 0 {
+		return true, "", LeaseStatus{}
+	}
+	chosts := make([]string, 0, len(hosts))
+	seen := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		ch := canonicalHost(h)
+		if ch == "" || seen[ch] {
+			continue
+		}
+		seen[ch] = true
+		chosts = append(chosts, ch)
+	}
+	if len(chosts) == 0 {
+		return true, "", LeaseStatus{}
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.clockNow()
+	ttl := g.effectiveTTL()
+
+	for _, chost := range chosts {
+		key := taskID + "\x00" + chost
+		entry, ok := g.leases[key]
+		if !ok || entry.intentID == 0 || entry.intentID == intentID {
+			continue
+		}
+		if nonNegDuration(now.Sub(entry.lastBeat)) < ttl {
+			return false, chost, buildLeaseStatus(chost, entry, now, ttl)
+		}
+	}
+
+	var last LeaseStatus
+	for _, chost := range chosts {
+		key := taskID + "\x00" + chost
+		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
+			if entry.intentID == intentID {
+				entry.lastBeat = now
+				g.leases[key] = entry
+				last = buildLeaseStatus(chost, entry, now, ttl)
+				continue
+			}
+			slog.Warn("[stateful-guard] taking over stale mutation lease",
+				"task_id", taskID,
+				"host", chost,
+				"old_holder_intent_id", entry.intentID,
+				"new_holder_intent_id", intentID,
+				"held_age_s", int64(nonNegDuration(now.Sub(entry.acquiredAt))/time.Second),
+				"last_heartbeat_age_s", int64(nonNegDuration(now.Sub(entry.lastBeat))/time.Second),
+				"ttl_s", int64(ttl/time.Second),
+			)
+		}
+		entry := mutationLease{
+			intentID:   intentID,
+			acquiredAt: now,
+			lastBeat:   now,
+		}
+		g.leases[key] = entry
+		last = buildLeaseStatus(chost, entry, now, ttl)
+	}
+	return true, "", last
 }
 
 // WaitForMutationLease polls the internal guard (never the network) until the
@@ -334,9 +413,32 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 		return wallS
 	}
 
+	inspectOnly := func() WaitLeaseResult {
+		sts := g.LeaseStatuses(taskID, chost)
+		ttlS := int64(g.EffectiveTTL() / time.Second)
+		if len(sts) == 0 {
+			return WaitLeaseResult{
+				Acquired:      false,
+				Host:          chost,
+				WaitedSeconds: elapsedSeconds(),
+				TTLSeconds:    ttlS,
+			}
+		}
+		st := sts[0]
+		return WaitLeaseResult{
+			Acquired:                false,
+			Host:                    chost,
+			HolderIntentID:          st.HolderIntentID,
+			WaitedSeconds:           elapsedSeconds(),
+			LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
+			TTLSeconds:              st.TTLSeconds,
+			Stale:                   st.Stale,
+		}
+	}
+
 	tryOnce := func() (WaitLeaseResult, bool) {
 		if intentID > 0 {
-			ok, st := g.AcquireMutationLeaseStatus(taskID, chost, intentID)
+			ok, st := g.acquireMutationLeaseStatusCtx(ctx, taskID, chost, intentID)
 			return WaitLeaseResult{
 				Acquired:                ok,
 				Host:                    chost,
@@ -369,6 +471,10 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 		}, st.Stale
 	}
 
+	if ctx.Err() != nil {
+		return inspectOnly()
+	}
+
 	for {
 		res, done := tryOnce()
 		if done {
@@ -386,8 +492,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			res, _ = tryOnce()
-			return res
+			return inspectOnly()
 		case <-timer.C:
 		}
 	}
@@ -478,7 +583,7 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 var (
 	// Flags are case-sensitive: curl -x is the proxy, -f fails on HTTP errors
 	// and -D dumps headers; none of them sends a body. --method is wget's.
-	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:-X|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
+	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
 	// A short flag takes its value attached or separate (-d@body.json, -d'{}').
 	// --json, curl -T/--upload-file and wget's --post-data/--post-file send a
 	// body too.
@@ -581,14 +686,12 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	for _, h := range hosts {
-		if acquired, st := g.AcquireMutationLeaseStatus(actor.TaskID, h, actor.IntentID); !acquired {
-			return fmt.Errorf(
-				"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
-					"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
-				h, st.HolderIntentID, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds,
-			)
-		}
+	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, hosts, actor.IntentID); !acquired {
+		return fmt.Errorf(
+			"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
+				"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
+			conflictHost, st.HolderIntentID, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds,
+		)
 	}
 	return nil
 }

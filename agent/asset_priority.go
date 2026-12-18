@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -71,6 +72,303 @@ func RecomputePriorityEntries(ctx context.Context, assetStore *db.AssetStore, ta
 	return json.RawMessage(result.Content[0].Text), nil
 }
 
+// GlobalAssetPriorityRefreshResult summarizes a task-independent recompute
+// over the selected company inventory.
+type GlobalAssetPriorityRefreshResult struct {
+	ModelVersion string    `json:"model_version"`
+	AssetCount   int       `json:"asset_count"`
+	EntryCount   int       `json:"entry_count"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+var ErrAssetPriorityNotFound = errors.New("asset priority not found")
+
+// RecomputeGlobalAssetPriorities refreshes the persisted entry-priority field
+// for external assets in the selected company inventory. It reads only stored
+// evidence and never requires or mutates a task.
+func RecomputeGlobalAssetPriorities(
+	ctx context.Context,
+	assetStore *db.AssetStore,
+	companyID *int64,
+	unassigned bool,
+) (*GlobalAssetPriorityRefreshResult, error) {
+	if assetStore == nil {
+		return nil, fmt.Errorf("asset store is required")
+	}
+	const pageSize = 200
+	result := &GlobalAssetPriorityRefreshResult{ModelVersion: "asset-priority-v2-preview"}
+	for offset := 0; ; offset += pageSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		page, total, err := assetStore.ListGlobalAssetPriorityInventory(companyID, unassigned, pageSize, offset)
+		if err != nil {
+			return nil, fmt.Errorf("load priority inventory: %w", err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		ids := make([]int64, 0, len(page))
+		labels := make(map[int64]string, len(page))
+		for _, item := range page {
+			ids = append(ids, item.ID)
+			labels[item.ID] = item.Label
+		}
+		assets, err := assetStore.GetByIDs(ids)
+		if err != nil {
+			return nil, fmt.Errorf("load inventory asset details: %w", err)
+		}
+		candidates, err := evaluatePriorityAssets(ctx, assetStore, assets, labels, priorityEvaluationOptions{})
+		if err != nil {
+			return nil, err
+		}
+		result.AssetCount += len(assets)
+		result.EntryCount += len(candidates)
+		if offset+len(page) >= total {
+			break
+		}
+	}
+	result.UpdatedAt = time.Now().UTC()
+	return result, nil
+}
+
+// RecomputeGlobalAssetPriorityByID refreshes the task-independent priority
+// field for a single external asset. It reads stored evidence only.
+func RecomputeGlobalAssetPriorityByID(
+	ctx context.Context,
+	assetStore *db.AssetStore,
+	assetID int64,
+) (*GlobalAssetPriorityRefreshResult, error) {
+	if assetStore == nil {
+		return nil, fmt.Errorf("asset store is required")
+	}
+	if assetID <= 0 {
+		return nil, ErrAssetPriorityNotFound
+	}
+	item, err := assetStore.GetGlobalAssetPriorityInventoryAsset(assetID)
+	if err != nil {
+		return nil, fmt.Errorf("load priority inventory asset: %w", err)
+	}
+	if item == nil {
+		return nil, ErrAssetPriorityNotFound
+	}
+	assets, err := assetStore.GetByIDs([]int64{assetID})
+	if err != nil {
+		return nil, fmt.Errorf("load asset details: %w", err)
+	}
+	if len(assets) == 0 {
+		return nil, ErrAssetPriorityNotFound
+	}
+	labels := map[int64]string{item.ID: item.Label}
+	candidates, err := evaluatePriorityAssets(ctx, assetStore, assets, labels, priorityEvaluationOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return &GlobalAssetPriorityRefreshResult{
+		ModelVersion: "asset-priority-v2-preview",
+		AssetCount:   len(assets),
+		EntryCount:   len(candidates),
+		UpdatedAt:    time.Now().UTC(),
+	}, nil
+}
+
+type priorityEvaluationOptions struct {
+	taskScoped      bool
+	refreshByAsset  map[int64]bool
+	rotationByAsset map[int64]bool
+}
+
+// evaluatePriorityAssets is the shared scoring path for the task-independent
+// asset field and the task-scoped Planner queue. Task-specific eligibility,
+// coverage and ranking are applied only when taskScoped is true.
+func evaluatePriorityAssets(
+	ctx context.Context,
+	assetStore *db.AssetStore,
+	assets []*db.Asset,
+	labels map[int64]string,
+	options priorityEvaluationOptions,
+) ([]priorityEntryCandidate, error) {
+	if len(assets) == 0 {
+		return []priorityEntryCandidate{}, nil
+	}
+	ids := make([]int64, 0, len(assets))
+	for _, asset := range assets {
+		if asset != nil && asset.ID > 0 {
+			ids = append(ids, asset.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return []priorityEntryCandidate{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	findingRows, err := assetStore.AssetPriorityFindings(ids)
+	if err != nil {
+		return nil, fmt.Errorf("load finding evidence: %w", err)
+	}
+	findingsByAsset := make(map[int64][]db.AssetPriorityFinding)
+	for _, finding := range findingRows {
+		findingsByAsset[finding.AssetID] = append(findingsByAsset[finding.AssetID], finding)
+	}
+	candidateRows, err := assetStore.AssetPriorityScanCandidates(ids)
+	if err != nil {
+		return nil, fmt.Errorf("load scanner candidate evidence: %w", err)
+	}
+	candidatesByAsset := make(map[int64][]db.AssetPriorityScanCandidate)
+	for _, candidate := range candidateRows {
+		candidatesByAsset[candidate.AssetID] = append(candidatesByAsset[candidate.AssetID], candidate)
+	}
+	httpByAsset, err := assetStore.AssetPriorityHTTPDetails(ids)
+	if err != nil {
+		return nil, fmt.Errorf("load HTTP observations: %w", err)
+	}
+	servicesByAsset, err := assetStore.AssetPriorityServices(ids)
+	if err != nil {
+		return nil, fmt.Errorf("load network service observations: %w", err)
+	}
+	riskRows, err := assetStore.AssetPriorityRiskSignals(ids)
+	if err != nil {
+		return nil, fmt.Errorf("load matched risk intelligence: %w", err)
+	}
+	riskByAsset := make(map[int64][]db.AssetPriorityRiskSignal)
+	for _, signal := range riskRows {
+		riskByAsset[signal.AssetID] = append(riskByAsset[signal.AssetID], signal)
+	}
+	businessImpactByEntry, err := assetStore.AssetPriorityBusinessImpacts(ids)
+	if err != nil {
+		return nil, fmt.Errorf("load operator business-impact labels: %w", err)
+	}
+	candidates := make([]priorityEntryCandidate, 0, len(assets))
+	for _, asset := range assets {
+		if asset == nil {
+			continue
+		}
+		assetFindings := findingsByAsset[asset.ID]
+		assetScanCandidates := candidatesByAsset[asset.ID]
+		assetSnapshot := *asset
+		// The legacy assets row does not retain per-field observation times.
+		// Do not treat its cached HTTP status as current scoring evidence.
+		assetSnapshot.StatusCode = nil
+		candidate := scorePriorityEntry(&assetSnapshot, labels[asset.ID], assetFindings, assetScanCandidates)
+		candidate.NeedsRefresh = options.refreshByAsset[asset.ID]
+		candidate.NeedsRotation = options.rotationByAsset[asset.ID] && !candidate.NeedsFindingReview && !candidate.NeedsRefresh
+		candidate.EntryKind = "asset"
+		candidate.EntryKey = "self"
+		candidate.EvidenceObservedAt = latestPriorityEvidence(assetFindings, assetScanCandidates)
+		applyPriorityBusinessImpact(&candidate, businessImpactByEntry)
+		candidates = append(candidates, candidate)
+		if httpDetail, ok := httpByAsset[asset.ID]; ok {
+			httpCandidate := scorePriorityHTTPEntry(asset, httpDetail, matchingHTTPScanCandidates(httpDetail, assetScanCandidates))
+			httpCandidate.NeedsRefresh = options.refreshByAsset[asset.ID]
+			httpCandidate.NeedsRotation = options.rotationByAsset[asset.ID] && !httpCandidate.NeedsRefresh
+			applyPriorityBusinessImpact(&httpCandidate, businessImpactByEntry)
+			candidates = append(candidates, httpCandidate)
+		}
+		for _, service := range servicesByAsset[asset.ID] {
+			if strings.TrimSpace(service.IP) == "" && strings.TrimSpace(asset.IP) == "" && strings.TrimSpace(asset.Domain) == "" {
+				continue
+			}
+			serviceCandidate := scorePriorityServiceEntry(asset, service, matchingServiceScanCandidates(service, asset, assetScanCandidates), matchingServiceRiskSignals(service, riskByAsset[asset.ID]))
+			serviceCandidate.NeedsRefresh = options.refreshByAsset[asset.ID]
+			serviceCandidate.NeedsRotation = options.rotationByAsset[asset.ID] && !serviceCandidate.NeedsRefresh
+			applyPriorityBusinessImpact(&serviceCandidate, businessImpactByEntry)
+			candidates = append(candidates, serviceCandidate)
+		}
+	}
+	for i := range candidates {
+		candidate := &candidates[i]
+		if options.taskScoped {
+			candidate.EligibilityStatus = "eligible"
+			candidate.TaskFit = "in_scope"
+			switch {
+			case candidate.NeedsFindingReview:
+				candidate.CoverageState = "finding_review"
+			case candidate.NeedsRefresh:
+				candidate.CoverageState = "refresh_candidate"
+			case candidate.NeedsRotation:
+				candidate.CoverageState = "rotation_candidate"
+			default:
+				candidate.CoverageState = "uncovered_candidate"
+			}
+		} else {
+			candidate.CoverageState = "inventory"
+		}
+		if options.taskScoped {
+			candidate.RecommendedActions = priorityRecommendedActions(candidate)
+			if len(candidate.RecommendedActions) > 0 {
+				candidate.NextAction, _ = candidate.RecommendedActions[0]["action_id"].(string)
+			}
+		}
+		profileCompleteness := float64(candidate.ProfileCompleteness)
+		missingData := append([]string{}, candidate.MissingProfile...)
+		if !priorityComponentApplicable(candidate.ScoreComponents, "impact") {
+			missingData = append(missingData, "business_impact")
+		}
+		missingData = append(missingData, "evidence_freshness", "source_independence")
+		scoreID, err := assetStore.UpsertAssetEntryScore(db.AssetEntryScoreInput{
+			AssetID: candidate.AssetID, EntryKind: candidate.EntryKind, EntryKey: candidate.EntryKey,
+			PriorityScore: candidate.PriorityScore, PriorityBand: candidate.PriorityBand,
+			Confidence: candidate.Confidence, ProfileCompleteness: &profileCompleteness,
+			ProfileStatus: candidate.ProfileStatus, ScoreStatus: candidate.ScoreStatus,
+			Components: candidate.ScoreComponents,
+			Reasons: []map[string]any{{
+				"selection_reason":        candidate.SelectionReason,
+				"finding_evidence":        candidate.EvidenceFindings,
+				"scan_candidate_evidence": candidate.EvidenceCandidates,
+				"risk_intel_evidence":     candidate.EvidenceRiskSignals,
+			}},
+			MissingData: missingData, ModelVersion: "asset-priority-v2-preview",
+			ProfileModelVersion: "asset-profile-v1-preview", EvidenceUpdatedAt: candidate.EvidenceObservedAt,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("store priority score: %w", err)
+		}
+		candidate.ScoreID = &scoreID
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if options.taskScoped {
+			coverageRank := func(candidate priorityEntryCandidate) int {
+				switch candidate.CoverageState {
+				case "finding_review":
+					return 0
+				case "uncovered_candidate":
+					return 1
+				case "refresh_candidate":
+					return 2
+				case "rotation_candidate":
+					return 3
+				default:
+					return 4
+				}
+			}
+			if coverageRank(candidates[i]) != coverageRank(candidates[j]) {
+				return coverageRank(candidates[i]) < coverageRank(candidates[j])
+			}
+		}
+		if candidates[i].PriorityScore != nil && candidates[j].PriorityScore != nil && *candidates[i].PriorityScore != *candidates[j].PriorityScore {
+			return *candidates[i].PriorityScore > *candidates[j].PriorityScore
+		}
+		if (candidates[i].PriorityScore != nil) != (candidates[j].PriorityScore != nil) {
+			return candidates[i].PriorityScore != nil
+		}
+		if candidates[i].ProfileCompleteness != candidates[j].ProfileCompleteness {
+			return candidates[i].ProfileCompleteness < candidates[j].ProfileCompleteness
+		}
+		if candidates[i].Label != candidates[j].Label {
+			return candidates[i].Label < candidates[j].Label
+		}
+		if candidates[i].AssetID != candidates[j].AssetID {
+			return candidates[i].AssetID < candidates[j].AssetID
+		}
+		if candidates[i].EntryKind != candidates[j].EntryKind {
+			return candidates[i].EntryKind < candidates[j].EntryKind
+		}
+		return candidates[i].EntryKey < candidates[j].EntryKey
+	})
+	return candidates, nil
+}
+
 // listPriorityEntries provides a deterministic first-pass Planner queue from
 // assets that the current task has not covered. Scope membership is resolved
 // by the existing task-scope query before any asset details are loaded.
@@ -79,7 +377,7 @@ func (t *ToolSet) listPriorityEntries() actool.CoreTool {
 		"list_priority_entries",
 		"Return a small, deterministic queue of uncovered assets and active confirmed-finding review targets in this task's operator-approved test scope. Recalculates and stores a derived score snapshot; it does not initiate network activity. Reports priority_band=insufficient_data when evidence coverage is insufficient. Execution tools still recheck scope.",
 		obj(map[string]any{"limit": intp("Maximum candidates, default 10, max 20.")}),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.as == nil {
 				return actool.Errorf("list_priority_entries is not enabled: AssetStore is not initialized"), nil
 			}
@@ -112,7 +410,6 @@ func (t *ToolSet) listPriorityEntries() actool.CoreTool {
 					break
 				}
 			}
-			var err error
 			ids := make([]int64, 0, len(backlog))
 			labels := make(map[int64]string, len(backlog))
 			refreshByAsset := make(map[int64]bool, len(backlog))
@@ -125,157 +422,20 @@ func (t *ToolSet) listPriorityEntries() actool.CoreTool {
 			}
 			var assets []*db.Asset
 			if len(ids) > 0 {
-				assets, err = t.as.GetByIDsInScope(t.taskID, ids)
+				scopedAssets, err := t.as.GetByIDsInScope(t.taskID, ids)
 				if err != nil {
 					return actool.Errorf("load scoped asset details: " + err.Error()), nil
 				}
+				assets = scopedAssets
 			}
-			findingRows, err := t.as.AssetPriorityFindings(ids)
-			if err != nil {
-				return actool.Errorf("load finding evidence: " + err.Error()), nil
-			}
-			findingsByAsset := make(map[int64][]db.AssetPriorityFinding)
-			for _, finding := range findingRows {
-				findingsByAsset[finding.AssetID] = append(findingsByAsset[finding.AssetID], finding)
-			}
-			candidateRows, err := t.as.AssetPriorityScanCandidates(t.taskID, ids)
-			if err != nil {
-				return actool.Errorf("load scanner candidate evidence: " + err.Error()), nil
-			}
-			candidatesByAsset := make(map[int64][]db.AssetPriorityScanCandidate)
-			for _, candidate := range candidateRows {
-				candidatesByAsset[candidate.AssetID] = append(candidatesByAsset[candidate.AssetID], candidate)
-			}
-			httpByAsset, err := t.as.AssetPriorityHTTPDetails(ids)
-			if err != nil {
-				return actool.Errorf("load HTTP observations: " + err.Error()), nil
-			}
-			servicesByAsset, err := t.as.AssetPriorityServices(ids)
-			if err != nil {
-				return actool.Errorf("load network service observations: " + err.Error()), nil
-			}
-			riskRows, err := t.as.AssetPriorityRiskSignals(ids)
-			if err != nil {
-				return actool.Errorf("load matched risk intelligence: " + err.Error()), nil
-			}
-			riskByAsset := make(map[int64][]db.AssetPriorityRiskSignal)
-			for _, signal := range riskRows {
-				riskByAsset[signal.AssetID] = append(riskByAsset[signal.AssetID], signal)
-			}
-			businessImpactByEntry, err := t.as.AssetPriorityBusinessImpacts(ids)
-			if err != nil {
-				return actool.Errorf("load operator business-impact labels: " + err.Error()), nil
-			}
-			candidates := make([]priorityEntryCandidate, 0, len(assets))
-			for _, asset := range assets {
-				assetFindings := findingsByAsset[asset.ID]
-				assetScanCandidates := candidatesByAsset[asset.ID]
-				assetSnapshot := *asset
-				// The legacy assets row does not retain per-field observation times.
-				// Do not treat its cached HTTP status as current scoring evidence.
-				assetSnapshot.StatusCode = nil
-				candidate := scorePriorityEntry(&assetSnapshot, labels[asset.ID], assetFindings, assetScanCandidates)
-				candidate.NeedsRefresh = refreshByAsset[asset.ID]
-				candidate.NeedsRotation = rotationByAsset[asset.ID] && !candidate.NeedsFindingReview && !candidate.NeedsRefresh
-				candidate.EntryKind = "asset"
-				candidate.EntryKey = "self"
-				candidate.EvidenceObservedAt = latestPriorityEvidence(assetFindings, assetScanCandidates)
-				applyPriorityBusinessImpact(&candidate, businessImpactByEntry)
-				candidates = append(candidates, candidate)
-				if httpDetail, ok := httpByAsset[asset.ID]; ok {
-					httpCandidate := scorePriorityHTTPEntry(asset, httpDetail, matchingHTTPScanCandidates(httpDetail, assetScanCandidates))
-					httpCandidate.NeedsRefresh = refreshByAsset[asset.ID]
-				httpCandidate.NeedsRotation = rotationByAsset[asset.ID] && !httpCandidate.NeedsRefresh
-					applyPriorityBusinessImpact(&httpCandidate, businessImpactByEntry)
-					candidates = append(candidates, httpCandidate)
-				}
-				for _, service := range servicesByAsset[asset.ID] {
-					if strings.TrimSpace(service.IP) == "" && strings.TrimSpace(asset.IP) == "" && strings.TrimSpace(asset.Domain) == "" {
-						continue
-					}
-					serviceCandidate := scorePriorityServiceEntry(asset, service, matchingServiceScanCandidates(service, asset, assetScanCandidates), matchingServiceRiskSignals(service, riskByAsset[asset.ID]))
-					serviceCandidate.NeedsRefresh = refreshByAsset[asset.ID]
-				serviceCandidate.NeedsRotation = rotationByAsset[asset.ID] && !serviceCandidate.NeedsRefresh
-					applyPriorityBusinessImpact(&serviceCandidate, businessImpactByEntry)
-					candidates = append(candidates, serviceCandidate)
-				}
-			}
-			for i := range candidates {
-				candidate := &candidates[i]
-				candidate.EligibilityStatus = "eligible"
-				candidate.TaskFit = "in_scope"
-				if candidate.NeedsFindingReview {
-					candidate.CoverageState = "finding_review"
-				} else if candidate.NeedsRefresh {
-					candidate.CoverageState = "refresh_candidate"
-				} else if candidate.NeedsRotation {
-					candidate.CoverageState = "rotation_candidate"
-				} else {
-					candidate.CoverageState = "uncovered_candidate"
-				}
-				candidate.RecommendedActions = priorityRecommendedActions(candidate)
-				if len(candidate.RecommendedActions) > 0 {
-					candidate.NextAction, _ = candidate.RecommendedActions[0]["action_id"].(string)
-				}
-				profileCompleteness := float64(candidate.ProfileCompleteness)
-				missingData := append([]string{}, candidate.MissingProfile...)
-				if !priorityComponentApplicable(candidate.ScoreComponents, "impact") {
-					missingData = append(missingData, "business_impact")
-				}
-				missingData = append(missingData, "evidence_freshness", "source_independence")
-				scoreID, err := t.as.UpsertAssetEntryScore(db.AssetEntryScoreInput{
-					AssetID: candidate.AssetID, EntryKind: candidate.EntryKind, EntryKey: candidate.EntryKey,
-					PriorityScore: candidate.PriorityScore, PriorityBand: candidate.PriorityBand,
-					Confidence: candidate.Confidence, ProfileCompleteness: &profileCompleteness,
-					ProfileStatus: candidate.ProfileStatus,
-					ScoreStatus:   candidate.ScoreStatus, Components: candidate.ScoreComponents,
-					Reasons:     []map[string]any{{"selection_reason": candidate.SelectionReason, "finding_evidence": candidate.EvidenceFindings, "scan_candidate_evidence": candidate.EvidenceCandidates, "risk_intel_evidence": candidate.EvidenceRiskSignals, "recommended_actions": candidate.RecommendedActions}},
-					MissingData: missingData, ModelVersion: "asset-priority-v2-preview",
-					ProfileModelVersion: "asset-profile-v1-preview", EvidenceUpdatedAt: candidate.EvidenceObservedAt,
-				})
-				if err != nil {
-					return actool.Errorf("store priority score: " + err.Error()), nil
-				}
-				candidate.ScoreID = &scoreID
-			}
-			sort.Slice(candidates, func(i, j int) bool {
-				coverageRank := func(candidate priorityEntryCandidate) int {
-					switch candidate.CoverageState {
-					case "finding_review":
-						return 0
-					case "uncovered_candidate":
-						return 1
-					case "refresh_candidate":
-						return 2
-					case "rotation_candidate":
-						return 3
-					default:
-						return 4
-					}
-				}
-				if coverageRank(candidates[i]) != coverageRank(candidates[j]) {
-					return coverageRank(candidates[i]) < coverageRank(candidates[j])
-				}
-				if candidates[i].PriorityScore != nil && candidates[j].PriorityScore != nil && *candidates[i].PriorityScore != *candidates[j].PriorityScore {
-					return *candidates[i].PriorityScore > *candidates[j].PriorityScore
-				}
-				if (candidates[i].PriorityScore != nil) != (candidates[j].PriorityScore != nil) {
-					return candidates[i].PriorityScore != nil
-				}
-				if candidates[i].ProfileCompleteness != candidates[j].ProfileCompleteness {
-					return candidates[i].ProfileCompleteness < candidates[j].ProfileCompleteness
-				}
-				if candidates[i].Label != candidates[j].Label {
-					return candidates[i].Label < candidates[j].Label
-				}
-				if candidates[i].AssetID != candidates[j].AssetID {
-					return candidates[i].AssetID < candidates[j].AssetID
-				}
-				if candidates[i].EntryKind != candidates[j].EntryKind {
-					return candidates[i].EntryKind < candidates[j].EntryKind
-				}
-				return candidates[i].EntryKey < candidates[j].EntryKey
+			candidates, err := evaluatePriorityAssets(ctx, t.as, assets, labels, priorityEvaluationOptions{
+				taskScoped:      true,
+				refreshByAsset:  refreshByAsset,
+				rotationByAsset: rotationByAsset,
 			})
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			evaluatedEntryCount := len(candidates)
 			if len(candidates) > limit {
 				candidates = candidates[:limit]
@@ -332,9 +492,9 @@ func (t *ToolSet) recordPriorityDecision() actool.CoreTool {
 		"record_priority_decision",
 		"Append an audit record for a task-scoped priority candidate decision. Record selected for the chosen candidate, skipped for a candidate deliberately deferred, or outside_queue for a justified target not returned by list_priority_entries. This records the score snapshot and rationale only; it does not authorize or execute work.",
 		obj(map[string]any{
-			"score_id": intp("Score ID from list_priority_entries or get_priority_explanation."),
-			"decision": str("selected | skipped | outside_queue"),
-			"reason": str("Concrete goal, evidence, coverage, or budget reason (1–2000 characters)."),
+			"score_id":  intp("Score ID from list_priority_entries or get_priority_explanation."),
+			"decision":  str("selected | skipped | outside_queue"),
+			"reason":    str("Concrete goal, evidence, coverage, or budget reason (1–2000 characters)."),
 			"action_id": str("Optional recommended action identifier."),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {

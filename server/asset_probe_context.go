@@ -27,6 +27,10 @@ func (s *Server) assetProbeContext(task *Task) context.Context {
 				fresh := taskSandboxRunInfo(s.m.pg, s.dataDir, taskID)
 				return fresh.ScopeDomains, fresh.ScopeCIDRs
 			}
+			info.ResolveDeny = func() ([]string, []string) {
+				fresh := taskSandboxRunInfo(s.m.pg, s.dataDir, taskID)
+				return fresh.DenyDomains, fresh.DenyCIDRs
+			}
 		}
 	}
 	return withAssetProbeContext(ctx, task, info)

@@ -142,6 +142,7 @@ import type {
   TaskCategoryMode,
   TaskCategorySource,
   TaskCredentialInput,
+  TaskMode,
   TaskStatus,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -1287,6 +1288,16 @@ const TaskRow = React.memo(function TaskRow({
       <TableCell className="font-medium">
         <div className="flex max-w-xs items-center gap-2">
           <TaskNameEditor task={task} onRename={onRename} readOnly={!canOperate} />
+          {task.task_mode === "coverage" && (
+            <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-normal text-[10px]">
+              {t("Coverage task")}
+            </Badge>
+          )}
+          {task.task_mode === "triage" && (
+            <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-normal text-[10px]">
+              {t("Finding triage")}
+            </Badge>
+          )}
           {task.category_name && (
             <Badge
               variant="secondary"
@@ -3308,6 +3319,7 @@ function CreateTaskSheet({
 }) {
   const [open, setOpen] = React.useState(false);
   const [name, setName] = React.useState("");
+  const [taskMode, setTaskMode] = React.useState<TaskMode>("goal");
   const [categoryMode, setCategoryMode] = React.useState<TaskCategoryMode>("auto");
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
@@ -3379,6 +3391,10 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
+    if (taskMode === "triage" && sourceTaskIDs.length === 0) {
+      toast.error(t("Select at least one linked source task for finding triage."));
+      return;
+    }
     if (categoryMode === "manual" && categoryID == null) {
       toast.error(t("Select a category"));
       return;
@@ -3391,6 +3407,7 @@ function CreateTaskSheet({
         name: name.trim(),
         categoryMode,
         categoryId: categoryMode === "manual" ? categoryID : undefined,
+        taskMode,
         description: description.trim(),
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
@@ -3398,24 +3415,29 @@ function CreateTaskSheet({
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
-        seedFirstIntent,
+        seedFirstIntent: taskMode === "triage" ? false : seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
-        coverageEnabled,
-        targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
-        interceptRules: interceptRules
-          .map((r) => ({ ...r, pattern: r.pattern.trim() }))
-          .filter((r) => r.pattern !== ""),
-        credentials: credentials
-          .map((c) => ({
-            domain: c.domain.trim(),
-            username: c.username.trim(),
-            password: c.password,
-            note: c.note?.trim() ?? "",
-          }))
-          .filter((c) => c.domain !== "" && c.username !== ""),
+        coverageEnabled: taskMode === "triage" ? false : coverageEnabled,
+        targetGate: taskMode === "triage" ? false : targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        interceptRules:
+          taskMode === "triage"
+            ? []
+            : interceptRules.map((r) => ({ ...r, pattern: r.pattern.trim() })).filter((r) => r.pattern !== ""),
+        credentials:
+          taskMode === "triage"
+            ? []
+            : credentials
+                .map((c) => ({
+                  domain: c.domain.trim(),
+                  username: c.username.trim(),
+                  password: c.password,
+                  note: c.note?.trim() ?? "",
+                }))
+                .filter((c) => c.domain !== "" && c.username !== ""),
       });
       toast.success(t("Task created"));
       setName("");
+      setTaskMode("goal");
       setCategoryMode("auto");
       setCategoryID(undefined);
       setDescription("");
@@ -3488,6 +3510,39 @@ function CreateTaskSheet({
               }}
               portalContainer={sheetContentRef}
             />
+            <Field>
+              <FieldLabel htmlFor="task-mode">{t("Task mode")}</FieldLabel>
+              <NativeSelect
+                id="task-mode"
+                className="w-64"
+                value={taskMode}
+                onChange={(event) => {
+                  const mode = event.target.value as TaskMode;
+                  setTaskMode(mode);
+                  if (mode === "triage") {
+                    setSeedFirstIntent(false);
+                    setCoverageEnabled(false);
+                    setTargetGateMode("off");
+                  } else {
+                    setCoverageEnabled(true);
+                    setTargetGateMode("auto");
+                  }
+                }}
+              >
+                <NativeSelectOption value="goal">{t("Standard task")}</NativeSelectOption>
+                <NativeSelectOption value="coverage">{t("Coverage task")}</NativeSelectOption>
+                <NativeSelectOption value="triage">{t("Finding triage")}</NativeSelectOption>
+              </NativeSelect>
+              <FieldDescription>
+                {taskMode === "coverage"
+                  ? t("Coverage mode adds a completion gate over operator-approved coverage frontier cells.")
+                  : taskMode === "triage"
+                    ? t(
+                        "Finding triage reviews existing findings from linked source tasks and maintains finding cases only; it does not explore or scan targets.",
+                      )
+                    : t("Standard penetration-test task with normal planning and worker execution.")}
+              </FieldDescription>
+            </Field>
             <div className="grid gap-2">
               <Label htmlFor="name">{t("Name (optional)")}</Label>
               <Input
@@ -3594,37 +3649,43 @@ function CreateTaskSheet({
                 portalContainer={sheetContentRef}
               />
               <FieldDescription>
-                {t(
-                  "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",
-                  { count: MAX_SOURCE_TASKS },
-                )}
+                {taskMode === "triage"
+                  ? t("Select at least one linked source task for finding triage.")
+                  : t(
+                      "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",
+                      { count: MAX_SOURCE_TASKS },
+                    )}
               </FieldDescription>
             </Field>
-            <Field>
-              <FieldLabel htmlFor="task-companies">{t("Linked company asset scope")}</FieldLabel>
-              <CompanyPicker
-                companies={companies}
-                value={companyIDs}
-                onValueChange={setCompanyIDs}
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>
-                {t(
-                  'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
-                )}
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="task-intercept-rules">
-                {t("Task-level asset intercept / allow rules (optional)")}
-              </FieldLabel>
-              <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
-              <FieldDescription>
-                {t(
-                  'Applies to this task only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active. Assets are always checked, but outbound network targets are checked only while the task\'s target gate is on (Advanced settings).',
-                )}
-              </FieldDescription>
-            </Field>
+            {taskMode !== "triage" && (
+              <Field>
+                <FieldLabel htmlFor="task-companies">{t("Linked company asset scope")}</FieldLabel>
+                <CompanyPicker
+                  companies={companies}
+                  value={companyIDs}
+                  onValueChange={setCompanyIDs}
+                  portalContainer={sheetContentRef}
+                />
+                <FieldDescription>
+                  {t(
+                    'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
+                  )}
+                </FieldDescription>
+              </Field>
+            )}
+            {taskMode !== "triage" && (
+              <Field>
+                <FieldLabel htmlFor="task-intercept-rules">
+                  {t("Task-level asset intercept / allow rules (optional)")}
+                </FieldLabel>
+                <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
+                <FieldDescription>
+                  {t(
+                    'Applies to this task only and is not written to global rules. Evaluation order: "Block" rules (including global ones) match first, and a hit forbids testing; with no hit and "Allow" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active. Assets are always checked, but outbound network targets are checked only while the task\'s target gate is on (Advanced settings).',
+                  )}
+                </FieldDescription>
+              </Field>
+            )}
             <Field>
               <FieldLabel htmlFor="llm-profiles">{t("LLM config chain")}</FieldLabel>
               <TaskLLMProfileChain
@@ -3642,71 +3703,77 @@ function CreateTaskSheet({
                 )}
               </FieldDescription>
             </Field>
-            <Field>
-              <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
-              <div className="grid gap-2">
-                {credentials.map((c, i) => (
-                  <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                    <Input
-                      placeholder={t("domain (e.g. target.example.com)")}
-                      value={c.domain}
-                      onChange={(e) =>
-                        setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, domain: e.target.value } : x)))
-                      }
-                    />
-                    <Input
-                      placeholder={t("email or username")}
-                      value={c.username}
-                      onChange={(e) =>
-                        setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, username: e.target.value } : x)))
-                      }
-                    />
-                    <Input
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder={t("password (empty = agent generates)")}
-                      value={c.password}
-                      onChange={(e) =>
-                        setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))
-                      }
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={t("Remove account")}
-                      onClick={() => setCredentials((prev) => prev.filter((_, j) => j !== i))}
-                    >
-                      <TrashIcon />
-                    </Button>
-                    <Input
-                      className="sm:col-span-4"
-                      placeholder={t("note (optional, e.g. program alias account)")}
-                      value={c.note ?? ""}
-                      onChange={(e) =>
-                        setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))
-                      }
-                    />
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() =>
-                    setCredentials((prev) => [...prev, { domain: "", username: "", password: "", note: "" }])
-                  }
-                >
-                  <PlusIcon className="size-4" /> {t("Add account")}
-                </Button>
-              </div>
-              <FieldDescription>
-                {t(
-                  "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
-                )}
-              </FieldDescription>
-            </Field>
+            {taskMode !== "triage" && (
+              <Field>
+                <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
+                <div className="grid gap-2">
+                  {credentials.map((c, i) => (
+                    <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                      <Input
+                        placeholder={t("domain (e.g. target.example.com)")}
+                        value={c.domain}
+                        onChange={(e) =>
+                          setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, domain: e.target.value } : x)))
+                        }
+                      />
+                      <Input
+                        placeholder={t("email or username")}
+                        value={c.username}
+                        onChange={(e) =>
+                          setCredentials((prev) =>
+                            prev.map((x, j) => (j === i ? { ...x, username: e.target.value } : x)),
+                          )
+                        }
+                      />
+                      <Input
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder={t("password (empty = agent generates)")}
+                        value={c.password}
+                        onChange={(e) =>
+                          setCredentials((prev) =>
+                            prev.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)),
+                          )
+                        }
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={t("Remove account")}
+                        onClick={() => setCredentials((prev) => prev.filter((_, j) => j !== i))}
+                      >
+                        <TrashIcon />
+                      </Button>
+                      <Input
+                        className="sm:col-span-4"
+                        placeholder={t("note (optional, e.g. program alias account)")}
+                        value={c.note ?? ""}
+                        onChange={(e) =>
+                          setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))
+                        }
+                      />
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() =>
+                      setCredentials((prev) => [...prev, { domain: "", username: "", password: "", note: "" }])
+                    }
+                  >
+                    <PlusIcon className="size-4" /> {t("Add account")}
+                  </Button>
+                </div>
+                <FieldDescription>
+                  {t(
+                    "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
+                  )}
+                </FieldDescription>
+              </Field>
+            )}
 
             {/* Advanced parameters are collapsed by default: timeout/heartbeat/first intent; they take space only when expanded, keeping the common path clean. */}
             <Collapsible>
@@ -3714,7 +3781,9 @@ function CreateTaskSheet({
                 <ChevronRightIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
                 {t("Advanced settings")}
                 <span className="ml-auto font-normal text-muted-foreground text-xs">
-                  {t("Timeout · Heartbeat · First intent · Coverage · Target gate")}
+                  {taskMode === "triage"
+                    ? t("Timeout")
+                    : t("Timeout · Heartbeat · First intent · Coverage · Target gate")}
                 </span>
               </CollapsibleTrigger>
               <CollapsibleContent className="grid gap-5 pt-5">
@@ -3735,79 +3804,83 @@ function CreateTaskSheet({
                     )}
                   </p>
                 </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="heartbeat-min">{t("planner heartbeat (minutes)")}</Label>
-                  <Input
-                    id="heartbeat-min"
-                    type="number"
-                    min={10}
-                    className="w-40"
-                    placeholder={t("Default 10")}
-                    value={heartbeatMin}
-                    onChange={(e) => setHeartbeatMin(e.target.value)}
-                  />
-                  <p className="text-muted-foreground text-xs">
-                    {t(
-                      "When this much time has passed since the last planning round ended or the task started, with no triggers in between, a planning round fires automatically (deadlock backstop + wakes supervision of running workers). Minimum 10 minutes.",
-                    )}
-                  </p>
-                </div>
-                <div className="grid gap-2">
-                  <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      id="seed-first-intent"
-                      checked={seedFirstIntent}
-                      onCheckedChange={(v) => setSeedFirstIntent(!!v)}
-                    />
-                    {t("Dispatch the first intent directly (description + goal)")}
-                  </label>
-                  <p className="text-muted-foreground text-xs">
-                    {t(
-                      'When enabled, the "description + goal" is dispatched as one intent right at creation; the worker starts without waiting for the first planning round and the planner takes over afterwards to judge/follow up. Recommended for settings like CTF where one run usually solves it directly; disabled follows the standard plan-then-execute flow.',
-                    )}
-                  </p>
-                </div>
-                <div className="grid gap-2">
-                  <label htmlFor="coverage-enabled" className="flex items-center gap-2 text-sm">
-                    <Checkbox
-                      id="coverage-enabled"
-                      checked={coverageEnabled}
-                      onCheckedChange={(v) => setCoverageEnabled(!!v)}
-                    />
-                    {t("Asset coverage feature")}
-                  </label>
-                  <p className="text-muted-foreground text-xs">
-                    {t(
-                      'On by default: computes and displays test coverage, shows testing progress on the situational graph, and automatically accumulates the test scope. When off, coverage is no longer computed or displayed, the situational graph shows assets without progress, and agents no longer receive scope-related tools. Disabling does not affect "Linked company asset scope".',
-                    )}
-                  </p>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="target-gate-mode">{t("Network target gate")}</Label>
-                  <NativeSelect
-                    id="target-gate-mode"
-                    className="w-72"
-                    value={targetGateMode}
-                    onChange={(e) => setTargetGateMode(e.target.value as "auto" | "on" | "off")}
-                  >
-                    <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
-                    <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
-                    <NativeSelectOption value="off">{t("Off (no target approvals)")}</NativeSelectOption>
-                  </NativeSelect>
-                  <p className="text-muted-foreground text-xs">
-                    {t(
-                      'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
-                    )}
-                  </p>
-                  {targetGateMode === "off" &&
-                    interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
-                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                {taskMode !== "triage" && (
+                  <>
+                    <div className="grid gap-2">
+                      <Label htmlFor="heartbeat-min">{t("planner heartbeat (minutes)")}</Label>
+                      <Input
+                        id="heartbeat-min"
+                        type="number"
+                        min={10}
+                        className="w-40"
+                        placeholder={t("Default 10")}
+                        value={heartbeatMin}
+                        onChange={(e) => setHeartbeatMin(e.target.value)}
+                      />
+                      <p className="text-muted-foreground text-xs">
                         {t(
-                          "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
+                          "When this much time has passed since the last planning round ended or the task started, with no triggers in between, a planning round fires automatically (deadlock backstop + wakes supervision of running workers). Minimum 10 minutes.",
                         )}
                       </p>
-                    )}
-                </div>
+                    </div>
+                    <div className="grid gap-2">
+                      <label htmlFor="seed-first-intent" className="flex items-center gap-2 text-sm">
+                        <Checkbox
+                          id="seed-first-intent"
+                          checked={seedFirstIntent}
+                          onCheckedChange={(v) => setSeedFirstIntent(!!v)}
+                        />
+                        {t("Dispatch the first intent directly (description + goal)")}
+                      </label>
+                      <p className="text-muted-foreground text-xs">
+                        {t(
+                          'When enabled, the "description + goal" is dispatched as one intent right at creation; the worker starts without waiting for the first planning round and the planner takes over afterwards to judge/follow up. Recommended for settings like CTF where one run usually solves it directly; disabled follows the standard plan-then-execute flow.',
+                        )}
+                      </p>
+                    </div>
+                    <div className="grid gap-2">
+                      <label htmlFor="coverage-enabled" className="flex items-center gap-2 text-sm">
+                        <Checkbox
+                          id="coverage-enabled"
+                          checked={coverageEnabled}
+                          onCheckedChange={(v) => setCoverageEnabled(!!v)}
+                        />
+                        {t("Asset coverage feature")}
+                      </label>
+                      <p className="text-muted-foreground text-xs">
+                        {t(
+                          'On by default: computes and displays test coverage, shows testing progress on the situational graph, and automatically accumulates the test scope. When off, coverage is no longer computed or displayed, the situational graph shows assets without progress, and agents no longer receive scope-related tools. Disabling does not affect "Linked company asset scope".',
+                        )}
+                      </p>
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor="target-gate-mode">{t("Network target gate")}</Label>
+                      <NativeSelect
+                        id="target-gate-mode"
+                        className="w-72"
+                        value={targetGateMode}
+                        onChange={(e) => setTargetGateMode(e.target.value as "auto" | "on" | "off")}
+                      >
+                        <NativeSelectOption value="auto">{t("Auto (on when the task is scoped)")}</NativeSelectOption>
+                        <NativeSelectOption value="on">{t("On (approve every outbound target)")}</NativeSelectOption>
+                        <NativeSelectOption value="off">{t("Off (no target approvals)")}</NativeSelectOption>
+                      </NativeSelect>
+                      <p className="text-muted-foreground text-xs">
+                        {t(
+                          'The gate checks the targets an agent call declares, and it is the only place where the "block" rules above are evaluated against network targets: with it off, those rules never stop a connection. A declared target that no approval pin covers waits about five minutes for your decision, then the call is refused — a timeout cannot approve. "Auto" leaves the backend default: on when the task links a company or carries any asset rule, off otherwise, so an allow-only list also turns it on. In sandbox mode the gate sees the call, not the worker\'s sockets, which the sandbox egress list governs; the gate also switches on the panel-hosted shared browser. Editable mid-run from the task overview.',
+                        )}
+                      </p>
+                      {targetGateMode === "off" &&
+                        interceptRules.some((r) => r.enabled && r.action !== "allow" && r.pattern.trim() !== "") && (
+                          <p className="text-xs text-amber-600 dark:text-amber-400">
+                            {t(
+                              "The gate is off and this task has block rules: they will be stored but never evaluated for network targets.",
+                            )}
+                          </p>
+                        )}
+                    </div>
+                  </>
+                )}
               </CollapsibleContent>
             </Collapsible>
           </div>

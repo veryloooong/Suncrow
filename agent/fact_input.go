@@ -36,6 +36,7 @@ func factItemSchema() map[string]any {
 		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs explicitly involved in this fact. Use asset_ids as the canonical field; tested_asset_ids is accepted as an alias. If both are provided, they must name the same set. Do not infer IDs from the intent."},
 		"asset_ref_ids":     map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Optional cross-plane asset ref IDs explicitly involved in this fact (intranet hosts/AD objects or cloud identities/apps/devices), from asset-plane search/context tools. External asset IDs still go in asset_ids."},
 		"tested_asset_ids":  map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Compatibility alias for asset_ids, not an additional list. When both are provided their sets must match. Only include assets actually involved in this conclusion."},
+		"observation_scope": factObservationScopeSchema(),
 	}, "summary")
 	summary := schema["properties"].(map[string]any)["summary"].(map[string]any)
 	summary["minLength"] = 1
@@ -54,7 +55,7 @@ const recordFactFactsDescription = "The facts to record, usually exactly one. Ev
 
 // recordFactContractNote is appended to the record_fact description: the one
 // call shape the model is given.
-const recordFactContractNote = "\n★Call shape: exactly {\"facts\":[{...}]} with one item per distinct conclusion (usually one item). Each item carries its own summary, detail, evidence, confidence, source, asset_ids, optional asset_ref_ids, and, when it differs from the intent you are running, intent_id. Nothing else at the top level; a top-level fact field beside facts is refused and nothing is written."
+const recordFactContractNote = "\n★Call shape: exactly {\"facts\":[{...}]} with one item per distinct conclusion (usually one item). Each item carries its own summary, detail, evidence, confidence, source, asset_ids, optional asset_ref_ids, optional observation_scope (recommended for negative conclusions: host/path/method/actor/status_code/untested_dimensions), and, when it differs from the intent you are running, intent_id. Nothing else at the top level; a top-level fact field beside facts is refused and nothing is written."
 
 // RecordFactContractNote exposes the text to the server's one-time refresh.
 func RecordFactContractNote() string { return recordFactContractNote }
@@ -139,9 +140,18 @@ func decodeRecordFactInput(in json.RawMessage) (recordFactInput, bool, error) {
 			if err != nil {
 				return out, true, fmt.Errorf("facts[%d]: %w", i, err)
 			}
+			if raw, ok := f["observation_scope"]; ok {
+				if err := exactObservationScopeFields(raw); err != nil {
+					return out, true, fmt.Errorf("facts[%d]: %w", i, err)
+				}
+			}
 			itemFields[i] = f
 		}
 		if err := checkBatchTopLevel(fields, itemFields); err != nil {
+			return out, true, err
+		}
+	} else if raw, ok := fields["observation_scope"]; ok {
+		if err := exactObservationScopeFields(raw); err != nil {
 			return out, true, err
 		}
 	}
@@ -185,7 +195,7 @@ func exactFactFields(in json.RawMessage, topLevel bool) (map[string]json.RawMess
 	}
 	for name := range fields {
 		switch name {
-		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "asset_ref_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension":
+		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "asset_ref_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "observation_scope":
 		case "facts":
 			if !topLevel {
 				return nil, fmt.Errorf("unknown field %q", name)

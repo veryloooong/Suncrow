@@ -205,6 +205,51 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	// Operator deny/block rules must reach the sandbox egress path too: the
+	// host-side target gate cannot see sockets opened inside the worker.
+	var denyDomains, denyCIDRs []string
+	collectDeny := func(r db.AssetInterceptRule) {
+		if !r.Enabled {
+			return
+		}
+		switch r.Kind {
+		case "exact_domain", "domain_suffix":
+			d := strings.ToLower(strings.TrimSpace(r.Pattern))
+			d = strings.TrimPrefix(d, "*.")
+			d = strings.TrimPrefix(d, ".")
+			d = strings.TrimSuffix(d, ".")
+			if d != "" {
+				denyDomains = append(denyDomains, d)
+			}
+		case "exact_ip", "cidr":
+			if p := strings.TrimSpace(r.Pattern); p != "" {
+				denyCIDRs = append(denyCIDRs, p)
+			}
+		}
+	}
+	if globalRules, gerr := pg.ListAssetInterceptRules(); gerr != nil {
+		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", gerr))
+		denyDomains, denyCIDRs = nil, []string{"0.0.0.0/0", "::/0"} // fail closed on unreadable deny set
+	} else {
+		for _, r := range globalRules {
+			collectDeny(r)
+		}
+		if blockRules, _, berr := pg.Assets().TaskInterceptRulesSplit(tid); berr != nil {
+			errs = append(errs, fmt.Errorf("task_intercept_rules block: %w", berr))
+			denyDomains, denyCIDRs = nil, []string{"0.0.0.0/0", "::/0"}
+		} else {
+			for _, r := range blockRules {
+				collectDeny(r)
+			}
+		}
+	}
+	if _, derr := sandbox.NewEgressPolicyWithDeny(info.TaskID, nil, nil, denyDomains, denyCIDRs, nil); derr != nil {
+		// An unparseable operator deny rule must not silently widen egress.
+		errs = append(errs, fmt.Errorf("operator deny rules: %w", derr))
+		info.DenyDomains, info.DenyCIDRs = nil, []string{"0.0.0.0/0", "::/0"}
+	} else {
+		info.DenyDomains, info.DenyCIDRs = denyDomains, denyCIDRs
+	}
 	return info, errors.Join(errs...)
 }
 

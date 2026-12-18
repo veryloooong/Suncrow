@@ -27,16 +27,16 @@ import (
 )
 
 type options struct {
-	input        string
-	out          string
-	dir          string
-	trufflehog   string
-	maxURLs      int
-	maxBytes     int64
-	timeout      time.Duration
-	concurrency  int
-	maxFindings  int
-	noVerify     bool
+	input       string
+	out         string
+	dir         string
+	trufflehog  string
+	maxURLs     int
+	maxBytes    int64
+	timeout     time.Duration
+	concurrency int
+	maxFindings int
+	noVerify    bool
 }
 
 func main() {

@@ -687,7 +687,7 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(runCtx, interp, tmp)
+	c := exec.CommandContext(runCtx, interp, "-P", tmp)
 	c.Dir = workDir
 	// The allowlist as the executor (execenv_unix.go), then the session proxy env.
 	c.Env = append(agentProcessEnv(priv), sessionEnv...)
@@ -994,7 +994,7 @@ func sandboxHTTPTransport(tr *http.Transport, policy func(context.Context) *sand
 // a gated scope connects through the pinned dialer, to addresses a pin covers;
 // so does the tool's own proxy outside required mode.
 func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) *http.Transport {
-	if tr := s.httpProxyTransport(spec); tr != nil {
+	if tr := s.httpProxyTransportForTask(ctx, spec); tr != nil {
 		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
 			// The proxy hop is direct: the dial resolves and pins its addresses,
 			// so a proxy name that later answers another address is refused.
@@ -1022,6 +1022,10 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExe
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
 // (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
 func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
+	return s.httpProxyTransportForTask(context.Background(), spec)
+}
+
+func (s *Server) httpProxyTransportForTask(ctx context.Context, spec httpExec) *http.Transport {
 	proxyStr := proxyURLString(spec.Proxy)
 	var caFile string
 	if spec.UseRecordingProxy {
@@ -1034,6 +1038,15 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 	}
 	if proxyStr == "" {
 		return nil
+	}
+	// The recording proxy carries a signed task attribution so traffic from a
+	// WebFetch/custom HTTP call can support that task's coverage ledger. Do not
+	// tag the sandbox bridge or a global/operator proxy: those are shared or
+	// deliberately configured credentials, not panel recording attribution.
+	if caFile != "" && !agent.SandboxRequired() {
+		if taskID := agent.RecordingProxyTaskID(ctx, nil); taskID != "" {
+			proxyStr = agent.RecordingProxyTaskURLFor(proxyStr, taskID, false)
+		}
 	}
 	pu, err := url.Parse(proxyStr)
 	if err != nil {
@@ -1213,6 +1226,6 @@ func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte
 	defer root.Remove(paramsName)
 
 	wrapper := "import sys; p, s = sys.argv[1], sys.argv[2]; sys.stdin = open(p, 'r', encoding='utf-8'); code = open(s, 'r', encoding='utf-8').read(); exec(compile(code, '<custom-tool>', 'exec'), {'__name__': '__main__'})"
-	argv := []string{"python3", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
+	argv := []string{"python3", "-P", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
 	return agent.ExecInSandbox(ctx, argv, workDir, timeoutMS, sessionEnv)
 }

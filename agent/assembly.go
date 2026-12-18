@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/LCUstiEcho/suncrow/db"
 )
 
 // DeferredInfo carries the deferred-tools wiring an agent needs to build its
@@ -65,8 +66,11 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		cleanup = func() {}
 		out     = base
 	)
+	triage := RunInfoFrom(ctx).TaskMode == db.TaskModeTriage
 	// Copy each hook once under its lock, then call it outside the lock.
-	if augment := ToolAugment(); augment != nil {
+	// Triage runs skip the skill/MCP/host augmentation entirely: they must not
+	// reach any extra tool source (and must not spawn MCP subprocesses).
+	if augment := ToolAugment(); augment != nil && !triage {
 		var extra []actool.CoreTool
 		var cl func()
 		extra, def, cl = augment(ctx, agentKey)
@@ -81,11 +85,36 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	// agent isn't bound to (or that are disabled) and swap in overridden
 	// descriptions/schemas + default injection. MCP/skill/host tools have no row
 	// and pass through untouched, so deferred/unlock wiring stays consistent.
-	if resolve := ToolResolve(); resolve != nil {
+	// Triage runs use a fixed, code-owned tool set and are filtered by a
+	// fail-closed allowlist below. Running DB binding/filtering here would drop
+	// every domain tool because the synthetic "mainagent" role binding is not
+	// the triage run's authority; Tool RAG could likewise hide a required case
+	// tool. Skip both so triage is deterministic, then enforce the allowlist.
+	if resolve := ToolResolve(); resolve != nil && !triage {
 		out = resolve(ctx, agentKey, out)
 	}
 	// Tool RAG (off by default): lexical projection of the bound list; only removes.
-	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	if !triage {
+		out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	}
+	if triage {
+		// Fail-closed allowlist for finding-triage runs: even DB-bound built-ins,
+		// MCP/skill/host tools or domainReg injections outside the triage set are
+		// dropped, and no deferred/skill advertisement survives into the prompt.
+		allowed := TriageAllowedToolNames()
+		filtered := make([]actool.CoreTool, 0, len(out))
+		for _, tool := range out {
+			if allowed[tool.Name()] {
+				filtered = append(filtered, tool)
+			}
+		}
+		out = filtered
+		def.Deferred = nil
+		def.GlobalNames = nil
+		def.Unlock = nil
+		def.UnlockSkill = nil
+		def.SkillIndex = ""
+	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	for i, t := range out {
 		out[i] = guardPanic(t)

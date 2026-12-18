@@ -313,13 +313,13 @@ type AssetPriorityBusinessImpactHistoryEntry struct {
 }
 
 type AssetPriorityDecision struct {
-	DecisionID int64          `json:"decision_id"`
-	ScoreID    int64          `json:"score_id"`
-	Decision   string         `json:"decision"`
-	Reason     string         `json:"reason"`
-	ActionID   string         `json:"action_id,omitempty"`
+	DecisionID int64           `json:"decision_id"`
+	ScoreID    int64           `json:"score_id"`
+	Decision   string          `json:"decision"`
+	Reason     string          `json:"reason"`
+	ActionID   string          `json:"action_id,omitempty"`
 	Snapshot   json.RawMessage `json:"snapshot"`
-	CreatedAt  time.Time      `json:"created_at"`
+	CreatedAt  time.Time       `json:"created_at"`
 }
 
 // AssetPriorityBusinessImpacts loads the operator annotations for a batch of
@@ -465,6 +465,151 @@ SELECT score_id,rating,rationale,actor_user_id,actor_name FROM asset_entry_busin
 	return &out, nil
 }
 
+// GetGlobalAssetPriorityBusinessImpact reads an operator annotation without a
+// task context. The UI can update it from the company-scoped priority field.
+func (s *AssetStore) GetGlobalAssetPriorityBusinessImpact(scoreID int64) (*AssetPriorityBusinessImpact, error) {
+	if s == nil || s.db == nil || scoreID <= 0 {
+		return nil, fmt.Errorf("score is required")
+	}
+	var out AssetPriorityBusinessImpact
+	err := s.db.QueryRow(`
+SELECT bi.score_id, bi.rating, bi.rationale, bi.actor_name, bi.updated_at
+FROM asset_entry_business_impact bi
+JOIN asset_entry_scores es ON es.score_id=bi.score_id
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+JOIN assets a ON a.id=ar.local_id
+WHERE es.score_id=$1`, scoreID).Scan(
+		&out.ScoreID, &out.Rating, &out.Rationale, &out.ActorName, &out.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *AssetStore) ListGlobalAssetPriorityBusinessImpactHistory(scoreID int64, limit int) ([]AssetPriorityBusinessImpactHistoryEntry, error) {
+	if s == nil || s.db == nil || scoreID <= 0 {
+		return nil, fmt.Errorf("score is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`
+SELECT h.history_id, h.score_id, h.rating, h.rationale, h.actor_name, h.created_at
+FROM asset_entry_business_impact_history h
+JOIN asset_entry_scores es ON es.score_id=h.score_id
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+JOIN assets a ON a.id=ar.local_id
+WHERE h.score_id=$1
+ORDER BY h.created_at DESC, h.history_id DESC
+LIMIT $2`, scoreID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AssetPriorityBusinessImpactHistoryEntry, 0)
+	for rows.Next() {
+		var item AssetPriorityBusinessImpactHistoryEntry
+		if err := rows.Scan(&item.HistoryID, &item.ScoreID, &item.Rating, &item.Rationale, &item.ActorName, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// SetGlobalAssetPriorityBusinessImpact records an annotation against the
+// task-independent entry score and marks that score stale for recalculation.
+func (s *AssetStore) SetGlobalAssetPriorityBusinessImpact(scoreID int64, rating int, rationale string, actorUserID *int64, actorName string) (*AssetPriorityBusinessImpact, error) {
+	if s == nil || s.db == nil || scoreID <= 0 || rating < 1 || rating > 5 {
+		return nil, fmt.Errorf("score and impact rating from 1 to 5 are required")
+	}
+	if len(rationale) > 2000 {
+		return nil, fmt.Errorf("impact rationale must be 2000 characters or fewer")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var allowedScoreID int64
+	err = tx.QueryRow(`
+SELECT es.score_id
+FROM asset_entry_scores es
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+JOIN assets a ON a.id=ar.local_id
+WHERE es.score_id=$1`, scoreID).Scan(&allowedScoreID)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("priority entry not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var actor any
+	if actorUserID != nil && *actorUserID > 0 {
+		actor = *actorUserID
+	}
+	var out AssetPriorityBusinessImpact
+	err = tx.QueryRow(`
+INSERT INTO asset_entry_business_impact(score_id, rating, rationale, actor_user_id, actor_name, updated_at)
+VALUES($1,$2,$3,$4,$5,now())
+ON CONFLICT(score_id) DO UPDATE SET rating=EXCLUDED.rating, rationale=EXCLUDED.rationale,
+  actor_user_id=EXCLUDED.actor_user_id, actor_name=EXCLUDED.actor_name, updated_at=now()
+RETURNING score_id, rating, rationale, actor_name, updated_at`, allowedScoreID, rating,
+		strings.TrimSpace(rationale), actor, strings.TrimSpace(actorName)).Scan(
+		&out.ScoreID, &out.Rating, &out.Rationale, &out.ActorName, &out.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO asset_entry_business_impact_history(score_id,rating,rationale,actor_user_id,actor_name)
+SELECT score_id,rating,rationale,actor_user_id,actor_name FROM asset_entry_business_impact WHERE score_id=$1`, allowedScoreID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE asset_entry_scores SET score_status='stale' WHERE score_id=$1`, allowedScoreID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListGlobalAssetPriorityHistory returns append-only recalculation snapshots
+// without requiring a task.
+func (s *AssetStore) ListGlobalAssetPriorityHistory(scoreID int64, limit int) ([]AssetPriorityHistoryEntry, error) {
+	if s == nil || s.db == nil || scoreID <= 0 {
+		return nil, fmt.Errorf("score is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`
+SELECT h.history_id, h.score_id, h.trigger_reason, h.snapshot_json, h.created_at
+FROM asset_entry_score_history h
+JOIN asset_entry_scores es ON es.score_id=h.score_id
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+JOIN assets a ON a.id=ar.local_id
+WHERE h.score_id=$1
+ORDER BY h.created_at DESC, h.history_id DESC
+LIMIT $2`, scoreID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AssetPriorityHistoryEntry, 0)
+	for rows.Next() {
+		var item AssetPriorityHistoryEntry
+		if err := rows.Scan(&item.HistoryID, &item.ScoreID, &item.TriggerReason,
+			&item.Snapshot, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // ListAssetPriorityHistory applies the current task scope before returning any
 // historic score snapshots.
 func (s *AssetStore) ListAssetPriorityHistory(taskID, scoreID int64, limit int) ([]AssetPriorityHistoryEntry, error) {
@@ -532,7 +677,7 @@ SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_n
        es.components_json, es.reasons_json,
        es.missing_data_json, es.model_version, es.profile_model_version,
        es.evidence_updated_at, es.scored_at,
-       CASE WHEN bi.score_id IS NULL THEN NULL ELSE jsonb_build_object(
+       CASE WHEN bi.score_id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object(
            'score_id',bi.score_id,'rating',bi.rating,'rationale',bi.rationale,
            'actor_name',bi.actor_name,'updated_at',bi.updated_at) END
 FROM asset_entry_scores es
@@ -563,6 +708,206 @@ LIMIT $2 OFFSET $3`, taskID, limit, offset)
 	return out, total, rows.Err()
 }
 
+func priorityCompanyScope(companyID *int64, unassigned bool) (any, bool) {
+	if unassigned {
+		return nil, true
+	}
+	if companyID != nil && *companyID > 0 {
+		return *companyID, false
+	}
+	return nil, false
+}
+
+// ListGlobalAssetPriorityExplanations returns the task-independent priority
+// snapshots for the selected company inventory. Empty companyID means all
+// external assets; unassigned restricts the result to assets without a company.
+func (s *AssetStore) ListGlobalAssetPriorityExplanations(companyID *int64, unassigned bool, limit, offset int) ([]AssetPriorityExplanation, int, error) {
+	if s == nil || s.db == nil {
+		return nil, 0, fmt.Errorf("asset store is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	companyArg, unassignedOnly := priorityCompanyScope(companyID, unassigned)
+	var total int
+	if err := s.db.QueryRow(`
+SELECT count(*)
+FROM asset_entry_scores es
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+JOIN assets a ON a.id=ar.local_id
+WHERE ($1::bigint IS NULL OR a.company_id=$1::bigint)
+  AND (NOT $2::boolean OR a.company_id IS NULL)`, companyArg, unassignedOnly).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.Query(`
+SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_name, a.root_domain, ''),
+       a.type, es.entry_kind, es.entry_key, es.priority_score,
+       es.priority_band, es.confidence, es.profile_completeness,
+       CASE WHEN es.evidence_updated_at IS NOT NULL AND es.evidence_updated_at < now() - interval '30 days'
+            THEN 'stale' ELSE es.profile_status END,
+       CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days'
+            THEN 'stale' ELSE es.score_status END,
+       es.components_json, es.reasons_json,
+       es.missing_data_json, es.model_version, es.profile_model_version,
+       es.evidence_updated_at, es.scored_at,
+       CASE WHEN bi.score_id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object(
+           'score_id',bi.score_id,'rating',bi.rating,'rationale',bi.rationale,
+           'actor_name',bi.actor_name,'updated_at',bi.updated_at) END
+FROM asset_entry_scores es
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+JOIN assets a ON a.id=ar.local_id
+LEFT JOIN asset_entry_business_impact bi ON bi.score_id=es.score_id
+WHERE ($1::bigint IS NULL OR a.company_id=$1::bigint)
+  AND (NOT $2::boolean OR a.company_id IS NULL)
+ORDER BY (es.evidence_updated_at IS NOT NULL AND es.evidence_updated_at >= now() - interval '30 days') DESC,
+         es.priority_score DESC NULLS LAST, es.scored_at DESC, es.score_id
+LIMIT $3 OFFSET $4`, companyArg, unassignedOnly, limit, offset)
+	if err != nil {
+		return nil, total, err
+	}
+	defer rows.Close()
+	out := make([]AssetPriorityExplanation, 0)
+	for rows.Next() {
+		var item AssetPriorityExplanation
+		if err := rows.Scan(&item.ScoreID, &item.AssetID, &item.Label, &item.AssetType,
+			&item.EntryKind, &item.EntryKey, &item.PriorityScore, &item.PriorityBand,
+			&item.Confidence, &item.ProfileCompleteness, &item.ProfileStatus,
+			&item.ScoreStatus, &item.Components, &item.Reasons, &item.MissingData,
+			&item.ModelVersion, &item.ProfileModelVersion, &item.EvidenceUpdatedAt,
+			&item.ScoredAt, &item.BusinessImpact); err != nil {
+			return nil, total, err
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
+// ListGlobalAssetPriorityExplanationsForAsset returns every persisted
+// task-independent entry score for one external asset. It powers the compact
+// priority section in the asset detail sheet.
+func (s *AssetStore) ListGlobalAssetPriorityExplanationsForAsset(assetID int64) ([]AssetPriorityExplanation, error) {
+	if s == nil || s.db == nil || assetID <= 0 {
+		return nil, fmt.Errorf("asset and asset store are required")
+	}
+	rows, err := s.db.Query(`
+SELECT es.score_id, a.id, COALESCE(NULLIF(a.domain,''), NULLIF(a.ip,''), a.app_name, a.root_domain, ''),
+       a.type, es.entry_kind, es.entry_key, es.priority_score,
+       es.priority_band, es.confidence, es.profile_completeness,
+       CASE WHEN es.evidence_updated_at IS NOT NULL AND es.evidence_updated_at < now() - interval '30 days'
+            THEN 'stale' ELSE es.profile_status END,
+       CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days'
+            THEN 'stale' ELSE es.score_status END,
+       es.components_json, es.reasons_json,
+       es.missing_data_json, es.model_version, es.profile_model_version,
+       es.evidence_updated_at, es.scored_at,
+       CASE WHEN bi.score_id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object(
+           'score_id',bi.score_id,'rating',bi.rating,'rationale',bi.rationale,
+           'actor_name',bi.actor_name,'updated_at',bi.updated_at) END
+FROM asset_entry_scores es
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+JOIN assets a ON a.id=ar.local_id
+LEFT JOIN asset_entry_business_impact bi ON bi.score_id=es.score_id
+WHERE a.id=$1
+ORDER BY (es.priority_score IS NULL), es.priority_score DESC NULLS LAST,
+         es.scored_at DESC, es.score_id`, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AssetPriorityExplanation, 0)
+	for rows.Next() {
+		var item AssetPriorityExplanation
+		if err := rows.Scan(&item.ScoreID, &item.AssetID, &item.Label, &item.AssetType,
+			&item.EntryKind, &item.EntryKey, &item.PriorityScore, &item.PriorityBand,
+			&item.Confidence, &item.ProfileCompleteness, &item.ProfileStatus,
+			&item.ScoreStatus, &item.Components, &item.Reasons, &item.MissingData,
+			&item.ModelVersion, &item.ProfileModelVersion, &item.EvidenceUpdatedAt,
+			&item.ScoredAt, &item.BusinessImpact); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// AttachAssetPriorities adds the compact priority field to asset inventory
+// rows without making asset listing depend on a task. Each asset exposes its
+// highest scored entry; an asset with no stored scores keeps Priority nil.
+func (s *AssetStore) AttachAssetPriorities(assets []*Asset) error {
+	if s == nil || s.db == nil || len(assets) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(assets))
+	byID := make(map[int64]*Asset, len(assets))
+	for _, asset := range assets {
+		if asset == nil || asset.ID <= 0 {
+			continue
+		}
+		ids = append(ids, asset.ID)
+		byID[asset.ID] = asset
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.db.Query(`
+SELECT ar.local_id, es.score_id, es.entry_kind, es.entry_key,
+       es.priority_score, es.priority_band,
+       CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days'
+            THEN 'stale' ELSE es.score_status END,
+       es.profile_completeness, es.scored_at, es.evidence_updated_at
+FROM asset_entry_scores es
+JOIN asset_refs ar ON ar.id=es.asset_ref_id AND ar.plane='external'
+WHERE ar.local_id = ANY($1::bigint[])
+ORDER BY ar.local_id,
+         (es.priority_score IS NULL),
+         es.priority_score DESC NULLS LAST,
+         (CASE WHEN es.evidence_updated_at IS NULL OR es.evidence_updated_at < now() - interval '30 days'
+                THEN 'stale' ELSE es.score_status END = 'stale'),
+         es.scored_at DESC, es.score_id DESC`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	counts := make(map[int64]int, len(ids))
+	for rows.Next() {
+		var assetID int64
+		var summary AssetPrioritySummary
+		var scoredAt sql.NullTime
+		var evidenceUpdatedAt sql.NullTime
+		if err := rows.Scan(&assetID, &summary.ScoreID, &summary.EntryKind, &summary.EntryKey,
+			&summary.PriorityScore, &summary.PriorityBand, &summary.ScoreStatus,
+			&summary.ProfileCompleteness, &scoredAt, &evidenceUpdatedAt); err != nil {
+			return err
+		}
+		counts[assetID]++
+		asset := byID[assetID]
+		if asset == nil || asset.Priority != nil {
+			continue
+		}
+		if scoredAt.Valid {
+			value := scoredAt.Time
+			summary.ScoredAt = &value
+		}
+		if evidenceUpdatedAt.Valid {
+			value := evidenceUpdatedAt.Time
+			summary.EvidenceUpdatedAt = &value
+		}
+		asset.Priority = &summary
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for assetID, count := range counts {
+		if asset := byID[assetID]; asset != nil && asset.Priority != nil {
+			asset.Priority.EntryCount = count
+		}
+	}
+	return nil
+}
+
 // GetAssetPriorityExplanation rechecks current task scope on every read. A
 // score ID alone never grants access to the associated asset or evidence.
 func (s *AssetStore) GetAssetPriorityExplanation(taskID, scoreID int64) (*AssetPriorityExplanation, error) {
@@ -580,7 +925,7 @@ SELECT es.score_id, a.id, es.entry_kind, es.entry_key, es.priority_score,
        es.components_json, es.reasons_json,
        es.missing_data_json, es.model_version, es.profile_model_version,
        es.evidence_updated_at, es.scored_at,
-       CASE WHEN bi.score_id IS NULL THEN NULL ELSE jsonb_build_object(
+       CASE WHEN bi.score_id IS NULL THEN 'null'::jsonb ELSE jsonb_build_object(
            'score_id',bi.score_id,'rating',bi.rating,'rationale',bi.rationale,
            'actor_name',bi.actor_name,'updated_at',bi.updated_at) END
 FROM asset_entry_scores es
@@ -682,14 +1027,14 @@ LIMIT $2`, taskID, limit)
 
 // AssetPriorityScanCandidates returns active scanner candidates owned by the
 // same company scope as the asset, matched only by exact host/IP/URL.
-func (s *AssetStore) AssetPriorityScanCandidates(taskID int64, assetIDs []int64) ([]AssetPriorityScanCandidate, error) {
+func (s *AssetStore) AssetPriorityScanCandidates(assetIDs []int64) ([]AssetPriorityScanCandidate, error) {
 	out := make([]AssetPriorityScanCandidate, 0)
-	if s == nil || s.db == nil || taskID <= 0 || len(assetIDs) == 0 {
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`WITH `+scopeTargetCTE+`, target_assets AS (
-  SELECT a.id, a.domain, a.ip, a.url, a.company_id FROM assets a JOIN target ON target.id=a.id
-  WHERE a.id=ANY($2::bigint[])
+	rows, err := s.db.Query(`WITH target_assets AS (
+  SELECT a.id, a.domain, a.ip, a.url, a.company_id FROM assets a
+  WHERE a.id=ANY($1::bigint[])
 )
 SELECT DISTINCT ta.id, c.id, c.asset_key, lower(COALESCE(c.severity,'')), lower(COALESCE(c.state,'')),
        lower(COALESCE(c.category,'')), c.created_at
@@ -717,7 +1062,7 @@ JOIN scan_candidates c ON (
 )
 JOIN scan_jobs j ON j.id=c.job_id AND j.company_id IS NOT DISTINCT FROM ta.company_id
 WHERE c.duplicate_of IS NULL AND c.state IN ('new','triaged','verifying','confirmed')
-ORDER BY ta.id, c.id`, taskID, assetIDs)
+ORDER BY ta.id, c.id`, assetIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -847,6 +1192,76 @@ LIMIT $2 OFFSET $3`, taskID, limit, offset)
 		out = append(out, item)
 	}
 	return out, total, rows.Err()
+}
+
+// ListGlobalAssetPriorityInventory returns external assets in the selected
+// company inventory (or all/unassigned when requested), independent of tasks.
+// The caller evaluates each batch from stored evidence and upserts the
+// task-independent score rows.
+func (s *AssetStore) ListGlobalAssetPriorityInventory(companyID *int64, unassigned bool, limit, offset int) ([]CoverageAsset, int, error) {
+	if s == nil || s.db == nil {
+		return nil, 0, fmt.Errorf("asset store is required")
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	companyArg, unassignedOnly := priorityCompanyScope(companyID, unassigned)
+	const where = `
+FROM assets a
+JOIN asset_refs ar ON ar.plane='external' AND ar.local_id=a.id
+WHERE ($1::bigint IS NULL OR a.company_id=$1::bigint)
+  AND (NOT $2::boolean OR a.company_id IS NULL)`
+	var total int
+	if err := s.db.QueryRow(`SELECT count(DISTINCT a.id)`+where, companyArg, unassignedOnly).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.Query(`
+SELECT DISTINCT a.id, a.type,
+       COALESCE(NULLIF(a.url,''), NULLIF(a.domain,''), NULLIF(a.ip,''), NULLIF(a.app_name,''), NULLIF(a.root_domain,''), ''),
+       false, false`+where+`
+ORDER BY a.id
+LIMIT $3 OFFSET $4`, companyArg, unassignedOnly, limit, offset)
+	if err != nil {
+		return nil, total, err
+	}
+	defer rows.Close()
+	out := make([]CoverageAsset, 0)
+	for rows.Next() {
+		var item CoverageAsset
+		if err := rows.Scan(&item.ID, &item.Type, &item.Label, &item.NeedsRefresh, &item.NeedsRotation); err != nil {
+			return nil, total, err
+		}
+		out = append(out, item)
+	}
+	return out, total, rows.Err()
+}
+
+// GetGlobalAssetPriorityInventoryAsset returns the external inventory item for
+// one asset so a single asset can be recalculated without scanning a whole
+// company.
+func (s *AssetStore) GetGlobalAssetPriorityInventoryAsset(assetID int64) (*CoverageAsset, error) {
+	if s == nil || s.db == nil || assetID <= 0 {
+		return nil, nil
+	}
+	var item CoverageAsset
+	err := s.db.QueryRow(`
+SELECT a.id, a.type,
+       COALESCE(NULLIF(a.url,''), NULLIF(a.domain,''), NULLIF(a.ip,''), NULLIF(a.app_name,''), NULLIF(a.root_domain,''), ''),
+       false, false
+FROM assets a
+JOIN asset_refs ar ON ar.plane='external' AND ar.local_id=a.id
+WHERE a.id=$1
+LIMIT 1`, assetID).Scan(&item.ID, &item.Type, &item.Label, &item.NeedsRefresh, &item.NeedsRotation)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 // AssetPriorityFindings returns non-dismissed findings linked to the given

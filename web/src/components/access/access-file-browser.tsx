@@ -79,9 +79,7 @@ type Entry = { name: string; directory: boolean; size?: number };
 function parseListing(raw: string): Entry[] {
   const out: Entry[] = [];
   for (const line of raw.split(/\r?\n/)) {
-    const posix = /^([bcdlps-][rwxStTs-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(
-      line,
-    );
+    const posix = /^([bcdlps-][rwxStTs-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line);
     if (posix) {
       const name = posix[3].replace(/ -> .*$/, "").trim();
       if (name && name !== "." && name !== "..") {
@@ -323,13 +321,23 @@ export function AccessFileBrowser({
 
       <div className="flex flex-wrap gap-1.5">
         {can("file_read") && (
-          <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void submit("read", { action: "file_read", path })}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={Boolean(busy)}
+            onClick={() => void submit("read", { action: "file_read", path })}
+          >
             <FileIcon className="size-4" />
             {t("Read")}
           </Button>
         )}
         {can("download") && (
-          <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void submit("download", { action: "download", path })}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={Boolean(busy)}
+            onClick={() => void submit("download", { action: "download", path })}
+          >
             <DownloadIcon className="size-4" />
             {t("Download")}
           </Button>
@@ -352,18 +360,34 @@ export function AccessFileBrowser({
           </>
         )}
         {can("file_mkdir") && (
-          <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void submit("mkdir", { action: "file_mkdir", path })}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={Boolean(busy)}
+            onClick={() => void submit("mkdir", { action: "file_mkdir", path })}
+          >
             <PlusIcon className="size-4" />
             {t("New directory")}
           </Button>
         )}
         {can("file_delete") && (
-          <Button size="sm" variant="outline" className="text-destructive" disabled={Boolean(busy)} onClick={() => setDeleteOpen(true)}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-destructive"
+            disabled={Boolean(busy)}
+            onClick={() => setDeleteOpen(true)}
+          >
             <Trash2Icon className="size-4" />
             {t("Delete")}
           </Button>
         )}
-        <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => void submit("list", { action: "file_list", path: path.trim() || "." })}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={Boolean(busy)}
+          onClick={() => void submit("list", { action: "file_list", path: path.trim() || "." })}
+        >
           <RefreshCwIcon className="size-4" />
           {t("Refresh")}
         </Button>
@@ -374,7 +398,12 @@ export function AccessFileBrowser({
           <CardContent className="grid gap-2 p-3">
             <div className="flex items-center justify-between">
               <Label htmlFor="access-write-text">{t("Write file content")}</Label>
-              <Button size="sm" variant="outline" disabled={Boolean(busy) || !writeText} onClick={() => void writeFile()}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={Boolean(busy) || !writeText}
+                onClick={() => void writeFile()}
+              >
                 <PencilIcon className="size-4" />
                 {busy === "write" ? t("Writing…") : t("Write to path")}
               </Button>
@@ -450,7 +479,11 @@ export function AccessFileBrowser({
               className="grid w-full grid-cols-[minmax(0,1fr)_90px] items-center gap-2 border-b px-3 py-1.5 text-left text-xs last:border-0 hover:bg-muted/40"
             >
               <span className="flex min-w-0 items-center gap-2">
-                {entry.directory ? <FolderIcon className="size-3.5 text-amber-500" /> : <FileIcon className="size-3.5 text-muted-foreground" />}
+                {entry.directory ? (
+                  <FolderIcon className="size-3.5 text-amber-500" />
+                ) : (
+                  <FileIcon className="size-3.5 text-muted-foreground" />
+                )}
                 <span className="truncate font-mono">{entry.name}</span>
               </span>
               <span className="text-right text-muted-foreground tabular-nums">
@@ -468,7 +501,9 @@ export function AccessFileBrowser({
       )}
 
       <p className="text-muted-foreground text-[11px]">
-        {t("File listing is parsed for convenience; the raw output remains the evidence and is never rendered as HTML.")}
+        {t(
+          "File listing is parsed for convenience; the raw output remains the evidence and is never rendered as HTML.",
+        )}
       </p>
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>

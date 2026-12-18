@@ -36,18 +36,18 @@ func TestTaskTunnelDeadlineHonorsEarlierExpiry(t *testing.T) {
 func TestTaskTunnelDeadlineSurvivesAgentClockSkew(t *testing.T) {
 	now := time.Date(2026, 12, 10, 13, 0, 0, 0, time.UTC)
 	req := link.ProxyRequest{
-		V:            1,
-		Purpose:      link.ProxyPurposeTaskEgress,
-		TaskID:       "386",
-		EgressToken:  "sc_egress_0123456789abcdef",
-		CompanyID:    1,
+		V:             1,
+		Purpose:       link.ProxyPurposeTaskEgress,
+		TaskID:        "386",
+		EgressToken:   "sc_egress_0123456789abcdef",
+		CompanyID:     1,
 		ScopeRevision: 1,
-		Scheme:       "http-connect",
-		Host:         "172.31.0.20",
-		Port:         8080,
-		ScopeCIDRs:   []string{"172.31.0.20/32"},
-		RequestID:    "deadline-skew-test",
-		Deadline:     taskTunnelDeadline(now, now.Add(15*time.Minute)),
+		Scheme:        "http-connect",
+		Host:          "172.31.0.20",
+		Port:          8080,
+		ScopeCIDRs:    []string{"172.31.0.20/32"},
+		RequestID:     "deadline-skew-test",
+		Deadline:      taskTunnelDeadline(now, now.Add(15*time.Minute)),
 	}
 	if err := req.ValidateTaskProxy(now.Add(-29 * time.Second)); err != nil {
 		t.Fatalf("agent with 29s clock skew rejected the request: %v", err)

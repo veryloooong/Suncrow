@@ -436,6 +436,16 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	if len(assetRefIDs) > 0 {
 		nodePayload["asset_ref_ids"] = assetRefIDs
 	}
+	if len(in.AssetIDs) > 0 {
+		if err := checkAnchorAssets(tx, in.AssetIDs); err != nil {
+			return nil, err
+		}
+	}
+	if len(assetRefIDs) > 0 {
+		if err := checkExplorationAssetRefs(tx, assetRefIDs); err != nil {
+			return nil, err
+		}
+	}
 	payload, _ := json.Marshal(nodePayload)
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)

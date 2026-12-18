@@ -69,6 +69,25 @@ Other rules:
 These rows are coverage-only until an operator approves them in Task Scope; sandbox egress stays closed until then.
 Register the scope via add_task_scope first (if any), then call set_goals to submit the goals.`
 
+// goalsQualityTail is the code-owned quality bar appended after the editable
+// goals body. It is not stored in agent_prompts, so editing the prompt cannot
+// drop it from released databases.
+const goalsQualityTail = `
+
+**Goal quality rules (code-owned, non-negotiable)**
+- A goal is a final, externally verifiable outcome that can be confirmed or
+  refuted by concrete evidence from the target. Never submit meta work such as
+  "decompose the task", "analyze the goal", "plan the assessment", "complete the
+  task goal", or "write a report" as a goal.
+- Never copy the operator's goal or description verbatim as a goal when it is
+  merely a task brief, target URL, or instruction to start work. Restate it as
+  the concrete verifiable outcome(s) it asks for.
+- Do not invent goals the operator did not ask for, and do not pad the list with
+  synonyms or overlapping restatements of the same outcome. Each goal must be
+  mutually independent and independently verifiable.
+- If the operator asks only for reconnaissance or an inventory with no
+  vulnerability outcome, a single verifiable enumeration goal is acceptable.`
+
 // GoalSpec is one decomposed objective.
 type GoalSpec struct {
 	Text      string `json:"text"`
@@ -155,10 +174,12 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// each goal under the task root. This is the catalog's real set_goals tool, so a
 	// web-edited description/schema on it applies here too.
 	tsx := &ToolSet{as: as, ts: ts, taskID: taskID, worker: "goals"}
+	tsx.SetOperatorText(trimmedGoal, desc)
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
 	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	sys += goalsQualityTail
 	// set_constraints is always available (it does not depend on the asset store): the body
 	// already contains the "extract operation constraints before decomposing goals" step
 	// (wording editable on the agent edit page); here we only need to wire the tool.

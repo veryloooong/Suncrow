@@ -34,11 +34,13 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
@@ -53,6 +55,7 @@ import type {
   NewAssetType,
   TaskConstraint,
   TaskGoal,
+  TaskMode,
   TaskScopeRow,
 } from "@/lib/types";
 
@@ -121,6 +124,24 @@ const SCOPE_SOURCE_LABELS: Record<TaskScopeRow["source"], string> = {
   agent: t("Agent"),
   manual: t("Manual"),
 };
+
+function taskModeLabel(mode?: TaskMode): string {
+  if (mode === "coverage") return t("Coverage task");
+  if (mode === "triage") return t("Finding triage");
+  return t("Standard task");
+}
+
+function taskModeDescription(mode?: TaskMode): string {
+  if (mode === "coverage") {
+    return t("Coverage mode adds a completion gate over operator-approved coverage frontier cells.");
+  }
+  if (mode === "triage") {
+    return t(
+      "Finding triage reviews existing findings from linked source tasks and maintains finding cases only; it does not explore or scan targets.",
+    );
+  }
+  return t("Standard penetration-test task with normal planning and worker execution.");
+}
 
 export function OverviewTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
@@ -521,6 +542,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <TargetIcon className="size-4 text-primary" /> {t("Task description & goal")}
+            {task && (
+              <Badge variant="outline" className="font-normal text-xs" title={taskModeDescription(task.task_mode)}>
+                {taskModeLabel(task.task_mode)}
+              </Badge>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -992,22 +1018,28 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </p>
           {/* Add form */}
           <div className="flex flex-wrap items-center gap-2">
-            <NativeSelect
-              size="sm"
-              className="shrink-0"
+            <Select
               value={scopeKind}
-              onChange={(e) =>
-                dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
+              onValueChange={(value) =>
+                dispatch({ type: "scopeFormChanged", patch: { kind: value as TaskScopeRow["kind"] } })
               }
+              disabled={scopeBusy}
             >
-              <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
-              <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
-              <NativeSelectOption value="ip">IP</NativeSelectOption>
-              <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
-              <NativeSelectOption value="icp">ICP</NativeSelectOption>
-              <NativeSelectOption value="keyword">{t("Keyword")}</NativeSelectOption>
-              <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
-            </NativeSelect>
+              <SelectTrigger size="lg" className="w-32 shrink-0" aria-label={t("Test scope")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper" align="start">
+                <SelectGroup>
+                  <SelectItem value="root_domain">{t("Root domain")}</SelectItem>
+                  <SelectItem value="subdomain">{t("Subdomain")}</SelectItem>
+                  <SelectItem value="ip">IP</SelectItem>
+                  <SelectItem value="cidr">CIDR</SelectItem>
+                  <SelectItem value="icp">ICP</SelectItem>
+                  <SelectItem value="keyword">{t("Keyword")}</SelectItem>
+                  <SelectItem value="company">{t("Company")}</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
             <Textarea
               className="h-9 max-h-9 min-h-9 min-w-0 flex-1 basis-64 resize-none py-1 text-sm [field-sizing:fixed]"
               rows={1}
@@ -1030,7 +1062,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               disabled={scopeBusy}
             />
             <Button
-              size="sm"
+              size="lg"
               variant="outline"
               className="shrink-0"
               disabled={scopeBusy || !scopeValueInput.trim()}

@@ -105,7 +105,7 @@ export function AccessActionTimeline({
             <AccessActionStatusBadge status={action.status} />
             <span className="font-mono text-muted-foreground text-xs">#{action.id}</span>
             <span className="text-muted-foreground text-xs">
-              {action.provider_task_type || action.action}
+              {action.provider_task_type ? action.provider_task_type : action.action}
             </span>
             <span className="ml-auto text-muted-foreground text-xs">{formatTime(action.created_at)}</span>
           </div>
@@ -122,7 +122,7 @@ export function AccessActionTimeline({
           )}
           <div className="flex flex-wrap items-center gap-3 text-muted-foreground text-xs">
             <span>
-              {t("Risk")}: {action.risk_tier} · {action.risk_reason || "—"}
+              {t("Risk")}: {action.risk_tier} · {action.risk_reason ? action.risk_reason : "—"}
             </span>
             {action.exit_code !== undefined && <span>exit {action.exit_code}</span>}
             {action.duration_ms !== undefined && <span>{action.duration_ms} ms</span>}
@@ -137,21 +137,19 @@ export function AccessActionTimeline({
           {action.resolution_note && (
             <p className="text-muted-foreground text-xs">
               {t("Resolved by {user}: {note}", {
-                user: action.resolved_by || "—",
+                user: action.resolved_by ? action.resolved_by : "—",
                 note: action.resolution_note,
               })}
             </p>
           )}
-          {(canCancel || canResolve) && (
+          {(canCancel ? true : canResolve) && (
             <div className="flex flex-wrap items-center gap-2">
               {canCancel &&
-                ["awaiting_approval", "queued", "dispatching", "running", "cancelling"].includes(
-                  action.status,
-                ) && (
+                ["awaiting_approval", "queued", "dispatching", "running", "cancelling"].includes(action.status) && (
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busy || action.status === "cancelling"}
+                    disabled={busy ? true : action.status === "cancelling"}
                     onClick={() => void cancel(action)}
                   >
                     <BanIcon className="size-3.5" />
@@ -207,7 +205,7 @@ export function AccessActionTimeline({
             <Button variant="outline" onClick={() => setResolving(null)} disabled={busy}>
               {t("Cancel")}
             </Button>
-            <Button onClick={() => void resolve()} disabled={busy || !note.trim()}>
+            <Button onClick={() => void resolve()} disabled={busy ? true : !note.trim()}>
               {busy ? t("Saving…") : t("Resolve")}
             </Button>
           </DialogFooter>

@@ -41,7 +41,9 @@ func storedExemptions(t *testing.T, d *db.DB, list ...db.TargetExemption) {
 func decidedRows(t *testing.T, d *db.DB, scope TargetScope) []*db.InterceptDetail {
 	t.Helper()
 	rows, err := d.Query(`SELECT id FROM intercept_pending
-WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2 AND decision_source='target' AND decided_by='system' AND target_key IS NULL ORDER BY id`,
+WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2
+  AND decision_source IN ('target','grant','pin','exempt')
+  AND decided_by='system' AND target_key IS NULL ORDER BY id`,
 		scope.TaskID, scope.ConversationID)
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +193,7 @@ func TestExemptionFirstUseLoggedOnce(t *testing.T) {
 	for n, host := range []string{"pypi.org", "llm.example.net"} {
 		row := rows[n]
 		target := row.Audit.Targets[0]
-		if row.Status != "allowed" || row.DecidedBy != "system" || row.DecisionSource != "target" || row.ToolName != "WebFetch" ||
+		if row.Status != "allowed" || row.DecidedBy != "system" || row.DecisionSource != "exempt" || row.ToolName != "WebFetch" ||
 			target.Host != host || target.Port != 443 || target.Outcome != "exempt" || row.Audit.ConfigDigest != digest || row.DecidedAt == nil {
 			t.Fatalf("first-use row %d = %+v audit=%+v", n, row.InterceptApprovalRow, row.Audit)
 		}

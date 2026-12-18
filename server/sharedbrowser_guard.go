@@ -135,7 +135,27 @@ type sharedBrowserTool struct {
 	label  string
 }
 
+// sharedBrowserBlockedTools are never exposed through the shared browser:
+// arbitrary code execution in the browser context, host file upload, and
+// dropping files onto the host can escape the task workspace or blur runs.
+var sharedBrowserBlockedTools = map[string]bool{
+	"browser_run_code_unsafe": true,
+	"browser_file_upload":     true,
+	"browser_drop":            true,
+}
+
+func sharedBrowserToolBlocked(name string) bool {
+	base := name
+	if i := strings.LastIndex(base, "__"); i >= 0 {
+		base = base[i+2:]
+	}
+	return sharedBrowserBlockedTools[base]
+}
+
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if sharedBrowserToolBlocked(t.Name()) {
+		return actool.Errorf(fmt.Sprintf("shared browser tool %q is disabled: it can execute arbitrary code or touch host files", t.Name())), nil
+	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
@@ -155,7 +175,7 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 // dangerous schemes like file:// or chrome://).
 func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
 	info, _ := agent.ResolveSandboxRunInfo(ctx)
-	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	policy, err := sandbox.NewEgressPolicyWithDeny(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, info.DenyDomains, info.DenyCIDRs, nil)
 	if err != nil {
 		return fmt.Errorf("invalid task egress policy: %w", err)
 	}

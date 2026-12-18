@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +38,24 @@ type cdpProxy struct {
 	addr     string
 	upgrader websocket.Upgrader
 
-	mu     sync.Mutex
-	tokens map[string]string // token -> holder
+	mu      sync.Mutex
+	tokens  map[string]string // token -> holder
+	sockets map[string]map[*websocket.Conn]struct{}
+}
+
+// sameOriginOrNoOrigin accepts non-browser CDP clients (no Origin header) and
+// same-origin browser pages; any cross-origin page is refused so a local web
+// page cannot ride the loopback proxy with a leaked token.
+func sameOriginOrNoOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 func newCDPProxy(b *sharedBrowser) (*cdpProxy, error) {
@@ -47,14 +64,15 @@ func newCDPProxy(b *sharedBrowser) (*cdpProxy, error) {
 		return nil, fmt.Errorf("cdp proxy listen: %w", err)
 	}
 	p := &cdpProxy{
-		b:      b,
-		ln:     ln,
-		addr:   ln.Addr().String(),
-		tokens: map[string]string{},
+		b:       b,
+		ln:      ln,
+		addr:    ln.Addr().String(),
+		tokens:  map[string]string{},
+		sockets: map[string]map[*websocket.Conn]struct{}{},
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  1 << 16,
 			WriteBufferSize: 1 << 16,
-			CheckOrigin:     func(*http.Request) bool { return true },
+			CheckOrigin:     sameOriginOrNoOrigin,
 		},
 	}
 	p.srv = &http.Server{
@@ -71,7 +89,17 @@ func (p *cdpProxy) Close() {
 	}
 	p.mu.Lock()
 	p.tokens = map[string]string{}
+	var all []*websocket.Conn
+	for _, set := range p.sockets {
+		for ws := range set {
+			all = append(all, ws)
+		}
+	}
+	p.sockets = map[string]map[*websocket.Conn]struct{}{}
 	p.mu.Unlock()
+	for _, ws := range all {
+		_ = ws.Close()
+	}
 	_ = p.srv.Close()
 }
 
@@ -92,6 +120,65 @@ func (p *cdpProxy) RevokeToken(token string) {
 	}
 	p.mu.Lock()
 	delete(p.tokens, token)
+	var closeList []*websocket.Conn
+	for ws := range p.sockets[token] {
+		closeList = append(closeList, ws)
+	}
+	delete(p.sockets, token)
+	p.mu.Unlock()
+	for _, ws := range closeList {
+		_ = ws.Close()
+	}
+}
+
+// CloseAllSockets drops every active proxied CDP socket (operator take-over,
+// browser shutdown). Tokens stay valid for new connections only if still in
+// the token map; callers that take over also stop using those tokens.
+func (p *cdpProxy) CloseAllSockets() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	var all []*websocket.Conn
+	for _, set := range p.sockets {
+		for ws := range set {
+			all = append(all, ws)
+		}
+	}
+	p.sockets = map[string]map[*websocket.Conn]struct{}{}
+	p.mu.Unlock()
+	for _, ws := range all {
+		_ = ws.Close()
+	}
+}
+
+// registerSocket binds an upgraded WebSocket to its token, unless the token
+// was revoked while the upgrade was in flight; in that case it closes it.
+func (p *cdpProxy) registerSocket(token string, ws *websocket.Conn) bool {
+	p.mu.Lock()
+	if _, ok := p.tokens[token]; !ok {
+		p.mu.Unlock()
+		_ = ws.Close()
+		return false
+	}
+	set := p.sockets[token]
+	if set == nil {
+		set = map[*websocket.Conn]struct{}{}
+		p.sockets[token] = set
+	}
+	set[ws] = struct{}{}
+	p.mu.Unlock()
+	return true
+}
+
+func (p *cdpProxy) unregisterSocket(token string, ws *websocket.Conn) {
+	p.mu.Lock()
+	if set := p.sockets[token]; set != nil {
+		delete(set, ws)
+		if len(set) == 0 {
+			delete(p.sockets, token)
+		}
+	}
 	p.mu.Unlock()
 }
 
@@ -184,6 +271,10 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 	if err != nil {
 		return
 	}
+	if !p.registerSocket(token, ws) {
+		return
+	}
+	defer p.unregisterSocket(token, ws)
 	defer ws.Close()
 	ws.SetReadLimit(32 << 20)
 
@@ -199,6 +290,17 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 
 	done := make(chan struct{})
 	defer close(done)
+	var sessionMu sync.Mutex
+	ownedSessions := map[string]struct{}{}
+	ownsSession := func(sid string) bool {
+		if sid == "" {
+			return true
+		}
+		sessionMu.Lock()
+		_, ok := ownedSessions[sid]
+		sessionMu.Unlock()
+		return ok
+	}
 	go func() {
 		for {
 			select {
@@ -210,6 +312,12 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 			case ev, ok := <-evCh:
 				if !ok {
 					return
+				}
+				var hdr struct {
+					SessionID string `json:"sessionId"`
+				}
+				if json.Unmarshal(ev, &hdr) == nil && !ownsSession(hdr.SessionID) {
+					continue
 				}
 				if writeText(ev) != nil {
 					return
@@ -237,9 +345,33 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 		if opActive || leaseBlocked {
 			return
 		}
+		var incoming struct {
+			Method string `json:"method"`
+			Params struct {
+				SessionID string `json:"sessionId"`
+			} `json:"params"`
+		}
+		_ = json.Unmarshal(msg, &incoming)
 		reply, err := conn.ForwardRaw(r.Context(), msg)
 		if err != nil {
 			return
+		}
+		if incoming.Method == "Target.attachToTarget" {
+			var out struct {
+				Result struct {
+					SessionID string `json:"sessionId"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(reply, &out) == nil && out.Result.SessionID != "" {
+				sessionMu.Lock()
+				ownedSessions[out.Result.SessionID] = struct{}{}
+				sessionMu.Unlock()
+			}
+		}
+		if incoming.Method == "Target.detachFromTarget" && incoming.Params.SessionID != "" {
+			sessionMu.Lock()
+			delete(ownedSessions, incoming.Params.SessionID)
+			sessionMu.Unlock()
 		}
 		if len(reply) > 0 {
 			if writeText(reply) != nil {

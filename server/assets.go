@@ -430,6 +430,9 @@ func queryAssetList(as *db.AssetStore, aq assetListQuery, limit, offset int) ([]
 			assets, err = as.QueryByType(aq.typ, limit, offset)
 		}
 	}
+	if err == nil && len(assets) > 0 {
+		err = as.AttachAssetPriorities(assets)
+	}
 	return assets, total, err
 }
 
@@ -620,6 +623,10 @@ func (s *Server) getAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(assets) == 0 {
 		writeErr(w, http.StatusNotFound, "asset not found")
+		return
+	}
+	if err := as.AttachAssetPriorities(assets); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{"asset": assets[0]})

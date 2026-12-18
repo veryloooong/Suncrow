@@ -117,6 +117,16 @@ func (s *AssetStore) recordDefaultProvenance(assetID, taskID int64) error {
 	return s.RecordAssetProvenance(assetID, s.provenanceFor(taskID))
 }
 
+// provenancePriority returns the numeric rank of the store's configured source
+// for writes that need to compare itself with assets.primary_source_kind.
+func (s *AssetStore) provenancePriority(taskID int64) int {
+	_, priority, err := normalizeSourceKind(s.provenanceFor(taskID).SourceKind)
+	if err != nil {
+		return 0
+	}
+	return priority
+}
+
 // bumpsLastSeen reports whether this write is a direct observation. External
 // indexes (FOFA / ScopeSentry) and bulk imports may enrich an asset, but their
 // retrieval time must not make the asset look freshly observed by Suncrow.
@@ -152,7 +162,7 @@ func (s *AssetStore) RecordAssetProvenance(assetID int64, in AssetProvenanceInpu
 	if assetID <= 0 {
 		return fmt.Errorf("asset id is required")
 	}
-	kind, priority, err := normalizeSourceKind(in.SourceKind)
+	kind, _, err := normalizeSourceKind(in.SourceKind)
 	if err != nil {
 		return err
 	}
@@ -202,40 +212,16 @@ ON CONFLICT (asset_id, source_kind, source_ref, engine, external_id) DO UPDATE S
 	res, err := exec.Exec(`
 UPDATE assets a
    SET primary_source_kind = CASE
-           WHEN $2 >= (CASE COALESCE(a.primary_source_kind, 'legacy')
-               WHEN 'manual' THEN 100
-               WHEN 'scan' THEN 80
-               WHEN 'traffic' THEN 70
-               WHEN 'agent' THEN 60
-               WHEN 'fofa' THEN 40
-               WHEN 'hunter' THEN 38
-               WHEN 'scopesentry' THEN 35
-               WHEN 'import' THEN 30
-               WHEN 'ct' THEN 25
-               WHEN 'passive_dns' THEN 24
-               WHEN 'system' THEN 20
-               ELSE 0 END)
+           WHEN asset_source_priority($2) >= asset_source_priority(a.primary_source_kind)
            THEN $3 ELSE a.primary_source_kind END,
        primary_source_ref = CASE
-           WHEN $2 >= (CASE COALESCE(a.primary_source_kind, 'legacy')
-               WHEN 'manual' THEN 100
-               WHEN 'scan' THEN 80
-               WHEN 'traffic' THEN 70
-               WHEN 'agent' THEN 60
-               WHEN 'fofa' THEN 40
-               WHEN 'hunter' THEN 38
-               WHEN 'scopesentry' THEN 35
-               WHEN 'import' THEN 30
-               WHEN 'ct' THEN 25
-               WHEN 'passive_dns' THEN 24
-               WHEN 'system' THEN 20
-               ELSE 0 END)
+           WHEN asset_source_priority($2) >= asset_source_priority(a.primary_source_kind)
            THEN $4 ELSE a.primary_source_ref END,
        source_count = GREATEST(
            1,
            (SELECT count(DISTINCT p.source_kind) FROM asset_provenance p WHERE p.asset_id = a.id)
        )
- WHERE a.id = $1`, assetID, priority, kind, sourceRef)
+ WHERE a.id = $1`, assetID, kind, kind, sourceRef)
 	if err != nil {
 		return fmt.Errorf("update asset primary source: %w", err)
 	}

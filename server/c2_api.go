@@ -269,7 +269,7 @@ func (s *Server) testC2Provider(w http.ResponseWriter, r *http.Request) {
 			After:     map[string]any{"result": "failed", "error": err.Error()},
 		})
 		if errors.Is(err, postex.ErrC2NotConfigured) {
-			writeJSON(w, http.StatusNotImplemented, map[string]any{
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"error": "Sliver adapter is not configured",
 				"code":  "sliver_adapter_not_configured",
 			})

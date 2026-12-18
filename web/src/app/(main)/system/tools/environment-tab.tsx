@@ -84,14 +84,16 @@ export function EnvironmentTab() {
 
   React.useEffect(() => {
     let cancelled = false;
-    Promise.allSettled([api.toolEnvironment(), api.scanEnginePacks(), api.skills(), api.mcpServers()]).then((results) => {
-      if (cancelled) return;
-      if (results[0].status === "fulfilled") setEnv(results[0].value);
-      if (results[1].status === "fulfilled") setEngines(results[1].value.engine_packs ?? []);
-      if (results[2].status === "fulfilled") setSkills(results[2].value);
-      if (results[3].status === "fulfilled") setMcp(results[3].value);
-      if (results.some((r) => r.status === "rejected")) setFailed(true);
-    });
+    void Promise.allSettled([api.toolEnvironment(), api.scanEnginePacks(), api.skills(), api.mcpServers()]).then(
+      (results) => {
+        if (cancelled) return;
+        if (results[0].status === "fulfilled") setEnv(results[0].value);
+        if (results[1].status === "fulfilled") setEngines(results[1].value.engine_packs ?? []);
+        if (results[2].status === "fulfilled") setSkills(results[2].value);
+        if (results[3].status === "fulfilled") setMcp(results[3].value);
+        if (results.some((r) => r.status === "rejected")) setFailed(true);
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -105,9 +107,7 @@ export function EnvironmentTab() {
   const workerCount = env?.worker.length ?? 0;
   const enabledMcp = mcp.filter((server) => server.enabled);
   const enabledMcpNames = new Set(enabledMcp.map((server) => server.name));
-  const blockedSkills = skills.filter((skill) =>
-    (skill.mcps ?? []).some((name) => !enabledMcpNames.has(name)),
-  );
+  const blockedSkills = skills.filter((skill) => (skill.mcps ?? []).some((name) => !enabledMcpNames.has(name)));
 
   return (
     <Card>

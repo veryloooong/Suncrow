@@ -1214,10 +1214,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         )}
         actions={<RefreshButton busy={refreshing} disabled={loading || refreshing} onClick={() => void load(true)} />}
       />
-      <FieldGroup
-        className="shrink-0 flex-row flex-wrap items-end gap-3"
-        aria-label={t("Approval record filters")}
-      >
+      <FieldGroup className="shrink-0 flex-row flex-wrap items-end gap-3" aria-label={t("Approval record filters")}>
         <Field className="w-full sm:w-40">
           <FieldLabel htmlFor={`${filterID}-status`}>{t("Approval status")}</FieldLabel>
           <Select

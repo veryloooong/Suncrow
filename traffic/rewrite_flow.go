@@ -501,7 +501,11 @@ func (s *sink) Request(f *mproxy.Flow) {
 // rewritten response. Without a slot and without response rules/hooks this is
 // the plain record.
 func (s *sink) Response(f *mproxy.Flow) {
+	if f == nil {
+		return
+	}
 	if f.Request == nil || f.Response == nil {
+		s.t.forgetFlowTask(f)
 		return
 	}
 	if _, bypassed := s.bypass.LoadAndDelete(keyOf(f)); bypassed {
@@ -526,7 +530,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 		Response: rewrite.Response{Status: rs.status, Header: rs.header, Body: rs.body},
 		IsBinary: rulesIsBinary,
 	})
-	s.t.recordViews(rq, rs, append(lines, res.Lines...))
+	s.t.recordViews(rq, rs, append(lines, res.Lines...), s.t.takeFlowTaskID(f), flowDurationMS(f))
 	if res.Changed {
 		f.Response.StatusCode, f.Response.Header, f.Response.Body = res.Response.Status, res.Response.Header, res.Response.Body
 	}
@@ -643,6 +647,7 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // and the rules, never the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	if f != nil {
+		s.t.forgetFlowTask(f)
 		s.bypass.Delete(keyOf(f))
 		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
 			ids := snap.appliedRuleIDs()
@@ -669,6 +674,7 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 	if s == nil || s.t == nil || f == nil || !f.Stream || f.SSE != nil {
 		return in
 	}
+	s.t.forgetFlowTask(f)
 	s.bypass.Delete(keyOf(f))
 	snap := s.t.snaps.take(keyOf(f))
 	if snap == nil {

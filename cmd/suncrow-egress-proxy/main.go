@@ -27,6 +27,8 @@ func main() {
 	taskID := strings.TrimSpace(os.Getenv("SUNCROW_TASK_ID"))
 	domains := sandbox.ParseCSV(os.Getenv("SUNCROW_SCOPE_DOMAINS"))
 	cidrs := sandbox.ParseCSV(os.Getenv("SUNCROW_SCOPE_CIDRS"))
+	denyDomains := sandbox.ParseCSV(os.Getenv("SUNCROW_DENY_DOMAINS"))
+	denyCIDRs := sandbox.ParseCSV(os.Getenv("SUNCROW_DENY_CIDRS"))
 	httpPort := envInt("SUNCROW_PROXY_PORT", sandbox.DefaultProxyPort)
 	socksPort := envInt("SUNCROW_SOCKS_PORT", sandbox.DefaultSocksPort)
 	logPath := strings.TrimSpace(os.Getenv("SUNCROW_EGRESS_LOG_PATH"))
@@ -57,7 +59,7 @@ func main() {
 		return
 	}
 
-	policy, err := sandbox.NewEgressPolicy(taskID, domains, cidrs, logger)
+	policy, err := sandbox.NewEgressPolicyWithDeny(taskID, domains, cidrs, denyDomains, denyCIDRs, logger)
 	if err != nil {
 		log.Fatalf("[egress-proxy] invalid scope policy: %v", err)
 	}

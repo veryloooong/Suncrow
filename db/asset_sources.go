@@ -1051,7 +1051,8 @@ FOR UPDATE`, in.RunID)
 		}
 		if _, err := tx.Exec(`
 UPDATE asset_source_run_items
-SET asset_id=$2, imported=true
+SET asset_id=$2, imported=true,
+    collection_materialized_at=COALESCE(collection_materialized_at, now())
 WHERE id=$1`, row.item.ID, assetID); err != nil {
 			return nil, err
 		}
@@ -1211,6 +1212,9 @@ func importSourceRow(d *DB, tx *sql.Tx, companyID, runID int64, runSource, runQu
 	if err := as.UpdateAssetEnrichment(assetID, enrichment); err != nil {
 		return 0, "", err
 	}
+	if err := materializeFOFASourceCollectionTx(as, assetID, runSource, runQuery, item, rawValues, hostDomain, ip, port, scheme, target); err != nil {
+		return 0, "", err
+	}
 	ok, err := assignAssetCompanyExplicit(tx, assetID, companyID)
 	if err != nil {
 		return 0, "", err
@@ -1230,31 +1234,8 @@ func importSourceRow(d *DB, tx *sql.Tx, companyID, runID int64, runSource, runQu
 // task target scope; recording what FOFA already observed keeps status and size
 // useful without an extra request.
 func parseFOFAHTTPHeader(raw string) (*int, *int64) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, nil
-	}
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	statusFields := strings.Fields(strings.TrimSpace(lines[0]))
-	if len(statusFields) < 2 || !strings.HasPrefix(strings.ToUpper(statusFields[0]), "HTTP/") {
-		return nil, nil
-	}
-	status, err := strconv.Atoi(statusFields[1])
-	if err != nil || status < 100 || status > 599 {
-		return nil, nil
-	}
-	var contentLength *int64
-	for _, line := range lines[1:] {
-		name, value, ok := strings.Cut(line, ":")
-		if !ok || !strings.EqualFold(strings.TrimSpace(name), "Content-Length") {
-			continue
-		}
-		if length, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil && length >= 0 {
-			contentLength = &length
-		}
-		break
-	}
-	return &status, contentLength
+	status, contentLength, _, _ := parseFOFAHTTPResponse(raw)
+	return status, contentLength
 }
 
 // assignFOFADerivedCompany gives the host wrapper assets (root domain and

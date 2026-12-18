@@ -16,7 +16,7 @@ func TestCleanRiskTextKeepsValidUTF8(t *testing.T) {
 }
 
 func TestRiskCalendarAggregatesMonthAndFiltersCompany(t *testing.T) {
-	d, err := Open(testDSN(t))
+	d, err := Open(scratchDSN(t, "risk_calendar"))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}

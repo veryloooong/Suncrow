@@ -10,8 +10,8 @@ func TestApplyJobTargetFiltersPatternsAndKnownAssets(t *testing.T) {
 	addKnownAssetKeys(known, "api.example.com", "10.0.0.5", "https://app.example.com/login")
 
 	targets := []string{
-		"api.example.com",       // known domain
-		"10.0.0.5",              // known IP
+		"api.example.com",               // known domain
+		"10.0.0.5",                      // known IP
 		"https://app.example.com/login", // known URL
 		"https://app.example.com/other", // same host as a known URL
 		"dev.example.com",

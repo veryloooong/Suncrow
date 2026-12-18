@@ -31,6 +31,7 @@ import { ApiError } from "@/lib/api-fetch";
 import { findingReturnHref } from "@/lib/navigation";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
+import { useAuth } from "@/providers/auth-provider";
 
 import { useFindingReportLanguage } from "../_components/finding-report-language";
 import { FindingReportLanguageToggle } from "../_components/finding-report-language-toggle";
@@ -40,6 +41,7 @@ import {
   ReportStateBadge,
   VerificationBadge,
 } from "../_components/findings-table";
+import { FindingCasePanel } from "./finding-case-panel";
 import { FindingLineageView } from "./lineage";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
@@ -71,6 +73,8 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
 
 function FindingDetailInner() {
   const searchParams = useSearchParams();
+  const { can } = useAuth();
+  const canOperate = can("operate");
   const id = searchParams.get("id") ?? "";
   const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
   const contextTaskId = searchParams.get("context_task") ?? "";
@@ -342,6 +346,13 @@ function FindingDetailInner() {
                   <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.summary || t("(no digest)")}</p>
                 </CardContent>
               </Card>
+              <FindingCasePanel
+                finding={finding}
+                taskId={contextTaskId || finding.task_id}
+                canOperate={canOperate}
+                readOnly={finding.inherited}
+                onChanged={load}
+              />
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
               <Card>
                 <CardHeader>
@@ -524,6 +535,14 @@ function FindingDetailInner() {
                 <FieldRow label={t("Vulnerability type")}>
                   {finding.vulnclass ? (
                     <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{finding.vulnclass}</code>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </FieldRow>
+
+                <FieldRow label={t("Finding case")}>
+                  {finding.finding_case_id ? (
+                    <Badge variant="secondary">{t("Case #{id}", { id: finding.finding_case_id })}</Badge>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}

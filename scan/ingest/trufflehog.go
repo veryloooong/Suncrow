@@ -9,12 +9,12 @@ import (
 // trufflehogResult mirrors the fields the scan-node helper keeps after it has
 // removed plaintext values. Raw/RawV2 never reach this parser.
 type trufflehogResult struct {
-	DetectorName  string `json:"DetectorName"`
-	DecoderName   string `json:"DecoderName"`
-	Verified      bool   `json:"Verified"`
-	SecretHash    string `json:"suncrow_secret_sha256"`
-	SecretPreview string `json:"suncrow_secret_preview"`
-	SourceURL     string `json:"suncrow_source_url"`
+	DetectorName   string `json:"DetectorName"`
+	DecoderName    string `json:"DecoderName"`
+	Verified       bool   `json:"Verified"`
+	SecretHash     string `json:"suncrow_secret_sha256"`
+	SecretPreview  string `json:"suncrow_secret_preview"`
+	SourceURL      string `json:"suncrow_source_url"`
 	SourceMetadata struct {
 		Data struct {
 			Filesystem struct {

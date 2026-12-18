@@ -218,4 +218,3 @@ func (i *Interceptor) ClearAPIDocsState() {
 	defer i.apiDocsMu.Unlock()
 	i.apiDocsSeen = nil
 }
-

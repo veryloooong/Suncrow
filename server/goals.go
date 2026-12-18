@@ -30,10 +30,14 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	if !s.engine.beginTaskOperation(t.ID) {
 		return
 	}
-	s.seed(t, seedText)
-	s.fingerprintTaskAsync(t, seedText)
-	if seedFirstIntent {
-		s.seedFirstIntent(t)
+	// Triage tasks only organize existing findings: never seed target assets,
+	// fingerprint a target or issue a seed intent.
+	if t.TaskMode != db.TaskModeTriage {
+		s.seed(t, seedText)
+		s.fingerprintTaskAsync(t, seedText)
+		if seedFirstIntent {
+			s.seedFirstIntent(t)
+		}
 	}
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
@@ -42,6 +46,10 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 }
 
 func (s *Server) startTaskEngine(t *Task) {
+	if t.TaskMode == db.TaskModeTriage {
+		s.startTriageTask(t)
+		return
+	}
 	ctx := s.engine.execContextFor(s.ctx, t.ID)
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
@@ -266,6 +274,17 @@ func (s *Server) hasReadyQueuedTask(excludeID string) bool {
 }
 
 func (s *Server) startAdmittedTask(t *Task, mode string) {
+	if t.TaskMode == db.TaskModeTriage {
+		if mode == "bootstrap" {
+			if s.engine.IsPaused(t.ID) {
+				s.engine.Resume(t)
+			}
+		} else {
+			s.engine.Resume(t)
+		}
+		s.startTriageTask(t)
+		return
+	}
 	if mode == "bootstrap" {
 		if !s.engine.beginTaskOperation(t.ID) {
 			return

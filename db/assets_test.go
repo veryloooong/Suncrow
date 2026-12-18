@@ -1461,14 +1461,26 @@ VALUES ('root_domain',$1,'{nginx}','{}') RETURNING id`, domain).Scan(&id); err !
 	if !slices.Equal(updated.Tags, []string{"staging", "admin"}) {
 		t.Fatalf("tags = %v", updated.Tags)
 	}
-	if err := assets.UpdateAssetEnrichment(id, AssetEnrichment{ScreenshotArtifactID: 4242}); err != nil {
+	jobID, runID := createScanDiffFixture(t, d, fmt.Sprintf("asset-ref-screenshot-%d", suffix))
+	var workItemID int64
+	if err := d.QueryRow(`SELECT id FROM scan_work_items WHERE job_id=$1 LIMIT 1`, jobID).Scan(&workItemID); err != nil {
+		t.Fatal(err)
+	}
+	var screenshotID int64
+	if err := d.QueryRow(`
+INSERT INTO scan_artifacts(job_id,run_id,work_item_id,kind,filename,content_type,size_bytes,sha256,storage_path)
+VALUES($1,$2,$3,'screenshot','asset.png','image/png',64,$4,'/tmp/asset.png')
+RETURNING id`, jobID, runID, workItemID, fmt.Sprintf("asset-ref-%d", suffix)).Scan(&screenshotID); err != nil {
+		t.Fatal(err)
+	}
+	if err := assets.UpdateAssetEnrichment(id, AssetEnrichment{ScreenshotArtifactID: screenshotID}); err != nil {
 		t.Fatal(err)
 	}
 	enriched, err := assets.GetByIDs([]int64{id})
 	if err != nil || len(enriched) != 1 {
 		t.Fatalf("reload enriched asset: %v", err)
 	}
-	if enriched[0].ScreenshotArtifactID == nil || *enriched[0].ScreenshotArtifactID != 4242 {
+	if enriched[0].ScreenshotArtifactID == nil || *enriched[0].ScreenshotArtifactID != screenshotID {
 		t.Fatalf("screenshot artifact id = %v", enriched[0].ScreenshotArtifactID)
 	}
 	if _, err := assets.UpdateAssetTags(id+999999, []string{"x"}); !errors.Is(err, ErrAssetNotFound) {

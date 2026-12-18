@@ -131,7 +131,11 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 }
 
 func seedTask(b *DockerBackend, taskID, workerID, proxyID, netName string) *taskContainers {
-	tc := &taskContainers{taskID: taskID, workerID: workerID, proxyID: proxyID, netName: netName}
+	scopeHash := scopeFingerprint(nil, nil)
+	tc := &taskContainers{
+		taskID: taskID, workerID: workerID, proxyID: proxyID, netName: netName,
+		scopeHash: scopeHash, egressKey: "local|" + scopeHash,
+	}
 	b.tasks[taskID] = tc
 	return tc
 }

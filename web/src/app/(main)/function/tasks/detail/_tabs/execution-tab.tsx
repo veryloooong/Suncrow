@@ -263,18 +263,12 @@ export function ExecutionTab({ taskId }: { taskId: string }) {
               <div className="space-y-2">
                 <p className="text-muted-foreground text-xs">
                   {t("Execution plane: {plane}", {
-                    plane:
-                      verifyResult.execution_plane === "runner"
-                        ? t("Remote worker")
-                        : t("Panel local worker"),
+                    plane: verifyResult.execution_plane === "runner" ? t("Remote worker") : t("Panel local worker"),
                   })}
                 </p>
                 <ul className="space-y-1">
                   {verifyResult.checks.map((check) => (
-                    <li
-                      key={check.name}
-                      className="flex items-start gap-2 rounded-md border p-2 text-xs"
-                    >
+                    <li key={check.name} className="flex items-start gap-2 rounded-md border p-2 text-xs">
                       <Badge
                         variant="outline"
                         className={cn(
@@ -291,13 +285,9 @@ export function ExecutionTab({ taskId }: { taskId: string }) {
                       <div className="min-w-0 flex-1">
                         <p className="font-medium">
                           {check.name}
-                          <span className="ml-2 font-normal text-muted-foreground">
-                            {check.duration_ms} ms
-                          </span>
+                          <span className="ml-2 font-normal text-muted-foreground">{check.duration_ms} ms</span>
                         </p>
-                        <p className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
-                          {check.detail}
-                        </p>
+                        <p className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">{check.detail}</p>
                       </div>
                     </li>
                   ))}

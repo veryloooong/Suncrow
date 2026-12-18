@@ -204,6 +204,64 @@ func (b *DockerBackend) dockerDo(ctx context.Context, method, path string, body 
 	return resp, nil
 }
 
+// dockerStreamDo performs one Docker API call on a dedicated, non-pooled
+// connection. Docker's /exec/{id}/start upgrades the response into a raw
+// multiplexed stream; sharing a keep-alive pool with ordinary JSON API calls
+// risks leftover frames or a stale connection being reused by the next call.
+func (b *DockerBackend) dockerStreamDo(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	var r io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		r = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://docker"+path, r)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	base, ok := b.http.Transport.(*http.Transport)
+	if !ok || base == nil {
+		resp, err := b.http.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+		}
+		return resp, nil
+	}
+	tr := base.Clone()
+	tr.DisableKeepAlives = true
+	tr.MaxIdleConns = 0
+	tr.MaxIdleConnsPerHost = -1
+	client := *b.http
+	client.Transport = tr
+	resp, err := client.Do(req)
+	if err != nil {
+		tr.CloseIdleConnections()
+		return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+	}
+	if resp.Body != nil {
+		resp.Body = &transportClosingBody{ReadCloser: resp.Body, tr: tr}
+	}
+	return resp, nil
+}
+
+type transportClosingBody struct {
+	io.ReadCloser
+	tr *http.Transport
+}
+
+func (b *transportClosingBody) Close() error {
+	err := b.ReadCloser.Close()
+	if b.tr != nil {
+		b.tr.CloseIdleConnections()
+	}
+	return err
+}
+
 // Ping verifies the Docker daemon is reachable.
 func (b *DockerBackend) Ping(ctx context.Context) error {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/_ping", nil)
@@ -482,6 +540,15 @@ func (b *DockerBackend) postNetworkCreate(
 		"Internal":       internal,
 		"Labels":         labels,
 	}
+	if taskID != "" {
+		// Per-task bridge networks must not expose the host gateway / management
+		// plane to the worker or its egress sidecar.
+		payload["Options"] = map[string]string{
+			"com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+			"com.docker.network.bridge.gateway_mode_ipv6": "isolated",
+			"com.docker.network.bridge.inhibit_ipv4":      "true",
+		}
+	}
 	if subnet != nil && gateway != nil {
 		payload["IPAM"] = map[string]any{
 			"Driver": "default",
@@ -673,6 +740,8 @@ func (b *DockerBackend) createTaskEgressSidecar(
 			"SUNCROW_TASK_ID="+taskID,
 			"SUNCROW_SCOPE_DOMAINS="+strings.Join(egress.scopeDomains, ","),
 			"SUNCROW_SCOPE_CIDRS="+strings.Join(egress.scopeCIDRs, ","),
+			"SUNCROW_DENY_DOMAINS="+strings.Join(egress.denyDomains, ","),
+			"SUNCROW_DENY_CIDRS="+strings.Join(egress.denyCIDRs, ","),
 			"SUNCROW_EGRESS_LOG_PATH=/audit/egress.jsonl",
 			"SUNCROW_EGRESS_ALLOWED_SOURCE="+subnet,
 		)
@@ -926,6 +995,22 @@ func scopeFingerprint(domains, cidrs []string) string {
 	return strings.Join(d, ",") + "|" + strings.Join(c, ",")
 }
 
+// scopeFingerprintWithDeny folds operator deny lists into the scope
+// fingerprint so a changed deny rule recreates the per-task egress sidecar.
+// With no deny entries it returns exactly scopeFingerprint(...), keeping
+// existing scope hashes and persisted tasks compatible.
+func scopeFingerprintWithDeny(domains, cidrs, denyDomains, denyCIDRs []string) string {
+	base := scopeFingerprint(domains, cidrs)
+	if len(denyDomains) == 0 && len(denyCIDRs) == 0 {
+		return base
+	}
+	dd := append([]string(nil), denyDomains...)
+	dc := append([]string(nil), denyCIDRs...)
+	sort.Strings(dd)
+	sort.Strings(dc)
+	return base + "|deny:" + strings.Join(dd, ",") + "|" + strings.Join(dc, ",")
+}
+
 type taskEgress struct {
 	key          string
 	upstream     string
@@ -938,13 +1023,16 @@ type taskEgress struct {
 	extraHosts   []string
 	scopeDomains []string
 	scopeCIDRs   []string
+	denyDomains  []string
+	denyCIDRs    []string
 }
 
 func buildTaskEgress(taskID string, req ExecRequest, defaultNet string) (taskEgress, error) {
-	scopeHash := scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs)
+	scopeHash := scopeFingerprintWithDeny(req.ScopeDomains, req.ScopeCIDRs, req.DenyDomains, req.DenyCIDRs)
 	egress := taskEgress{
 		key: "local|" + scopeHash, localPolicy: true,
 		scopeDomains: req.ScopeDomains, scopeCIDRs: req.ScopeCIDRs,
+		denyDomains: req.DenyDomains, denyCIDRs: req.DenyCIDRs,
 	}
 	if strings.TrimSpace(req.EgressProxyURL) == "" {
 		return egress, nil
@@ -1012,6 +1100,8 @@ func buildTaskEgress(taskID string, req ExecRequest, defaultNet string) (taskEgr
 	egress.key = "upstream|" + proxyURL + "|" + socksURL + "|" + upstreamNet
 	egress.scopeDomains = nil
 	egress.scopeCIDRs = nil
+	egress.denyDomains = nil
+	egress.denyCIDRs = nil
 	if strings.EqualFold(host, "host.docker.internal") {
 		egress.extraHosts = []string{"host.docker.internal:host-gateway"}
 	}
@@ -1121,7 +1211,7 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, req ExecR
 			return nil, err
 		}
 		tc.proxyID = pid
-		tc.scopeHash = scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs)
+		tc.scopeHash = scopeFingerprintWithDeny(req.ScopeDomains, req.ScopeCIDRs, req.DenyDomains, req.DenyCIDRs)
 		tc.egressKey = egress.key
 	}
 
@@ -1154,6 +1244,9 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, req ExecR
 				"HOME=/home/exec",
 				"LANG=C.UTF-8",
 				"TERM=xterm",
+				"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
+				"PYTHONDONTWRITEBYTECODE=1",
+				"PYTHONNOUSERSITE=1",
 				"HTTP_PROXY=" + proxyURL,
 				"HTTPS_PROXY=" + proxyURL,
 				"ALL_PROXY=" + socksURL,
@@ -1175,9 +1268,15 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, req ExecR
 				"PidsLimit":      int64(512),
 				"Memory":         int64(2 << 30),
 				"NanoCpus":       int64(2_000_000_000),
+				// The pycache prefix mirrors absolute source paths. Only the subtrees for
+				// writable source directories are writable, so py_compile still works and
+				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
-					"/tmp":       "rw,noexec,nosuid,size=512m",
-					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/tmp":                             "rw,noexec,nosuid,size=512m",
+					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
@@ -1285,13 +1384,16 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
 		return ExecResponse{}, err
 	}
+	if strings.TrimSpace(created.ID) == "" {
+		return ExecResponse{}, errors.New("create exec: Docker returned an empty exec id")
+	}
 
 	// Give the HTTP start stream a small buffer over timeout_ms (5s SIGKILL grace + 5s slack).
 	execCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+12*time.Second)
 	defer cancel()
 
 	execStart := time.Now()
-	startResp, err := b.dockerDo(execCtx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
+	startResp, err := b.dockerStreamDo(execCtx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
 		"Detach": false,
 		"Tty":    false,
 	})
@@ -1453,28 +1555,51 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
 		return err
 	}
+	if strings.TrimSpace(created.ID) == "" {
+		return errors.New("kill exec create: Docker returned an empty exec id")
+	}
 	kctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	sresp, err := b.dockerDo(kctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
+	sresp, err := b.dockerStreamDo(kctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
 		"Detach": false,
 		"Tty":    false,
 	})
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, sresp.Body)
-	sresp.Body.Close()
+	if sresp.StatusCode < 200 || sresp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(sresp.Body, 4096))
+		_ = sresp.Body.Close()
+		return fmt.Errorf("kill exec start: HTTP %d: %s", sresp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if _, copyErr := io.Copy(io.Discard, sresp.Body); copyErr != nil {
+		_ = sresp.Body.Close()
+		return fmt.Errorf("kill exec start: read stream: %w", copyErr)
+	}
+	if err := sresp.Body.Close(); err != nil {
+		return fmt.Errorf("kill exec start: close stream: %w", err)
+	}
 
-	insResp, err := b.dockerDo(context.Background(), http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+	insCtx, insCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer insCancel()
+	insResp, err := b.dockerDo(insCtx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
 		return err
 	}
 	defer insResp.Body.Close()
+	if insResp.StatusCode < 200 || insResp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(insResp.Body, 4096))
+		return fmt.Errorf("kill exec inspect: HTTP %d: %s", insResp.StatusCode, strings.TrimSpace(string(raw)))
+	}
 	var ins struct {
-		ExitCode int `json:"ExitCode"`
+		ExitCode int  `json:"ExitCode"`
+		Running  bool `json:"Running"`
 	}
 	if err := json.NewDecoder(insResp.Body).Decode(&ins); err != nil {
 		return err
+	}
+	if ins.Running {
+		return errors.New("kill-uid is still running")
 	}
 	if ins.ExitCode != 0 {
 		return fmt.Errorf("kill-uid exited %d", ins.ExitCode)

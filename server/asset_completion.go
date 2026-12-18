@@ -19,6 +19,7 @@ const (
 	assetCompletionDelay      = 20 * time.Second
 	assetCompletionBatch      = 100
 	assetCompletionStaleAfter = 15 * time.Minute
+	assetOfflineBackfillBatch = 2000
 )
 
 // assetCompletionObserver persists lane state transitions from the enrich
@@ -68,6 +69,7 @@ func (s *Server) runAssetCompletion(ctx context.Context) {
 	case <-timer.C:
 	}
 	s.resolveAssetRelationships()
+	s.materializeOfflineAssetCollections()
 	if auto {
 		s.collectAssetCompletion()
 	}
@@ -79,10 +81,27 @@ func (s *Server) runAssetCompletion(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.resolveAssetRelationships()
+			s.materializeOfflineAssetCollections()
 			if auto {
 				s.collectAssetCompletion()
 			}
 		}
+	}
+}
+
+// materializeOfflineAssetCollections turns already stored scan observations
+// and imported source rows into structured child tables without probing.
+func (s *Server) materializeOfflineAssetCollections() {
+	if s.m == nil || s.m.PG() == nil {
+		return
+	}
+	scanCount, sourceCount, err := s.m.Assets().BackfillOfflineCollections(assetOfflineBackfillBatch)
+	if err != nil {
+		log.Printf("[completion] offline collection backfill: %v", err)
+		return
+	}
+	if scanCount > 0 || sourceCount > 0 {
+		log.Printf("[completion] materialized offline collections: observations=%d source_rows=%d", scanCount, sourceCount)
 	}
 }
 
@@ -279,8 +298,22 @@ func (s *Server) assetCompletionStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	hasHTTPDetail, err := as.HasAssetHTTPDetail(id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	hasLiveTask := false
+	if s.m != nil {
+		for _, taskID := range assets[0].TaskIDs {
+			if _, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {
+				hasLiveTask = true
+				break
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"completion": buildAssetCompletion(assets[0], states[id], screenshotOK),
+		"completion": buildAssetCompletion(assets[0], states[id], screenshotOK, hasHTTPDetail, hasLiveTask),
 	})
 }
 
@@ -291,10 +324,10 @@ type completionLane struct {
 	LastAttemptAt *time.Time `json:"last_attempt_at,omitempty"`
 }
 
-func buildAssetCompletion(asset *db.Asset, states map[string]db.CompletionRow, screenshotOK bool) map[string]completionLane {
+func buildAssetCompletion(asset *db.Asset, states map[string]db.CompletionRow, screenshotOK, hasHTTPDetail, hasLiveTask bool) map[string]completionLane {
 	return map[string]completionLane{
 		"dns":        dnsCompletionLane(asset, states[db.CompletionKindDNS]),
-		"http":       httpCompletionLane(asset, states[db.CompletionKindHTTP]),
+		"http":       httpCompletionLane(asset, states[db.CompletionKindHTTP], hasHTTPDetail, hasLiveTask),
 		"identity":   identityCompletionLane(asset, states[db.CompletionKindIdentity]),
 		"discovery":  discoveryCompletionLane(asset, states[db.CompletionKindDiscovery]),
 		"screenshot": screenshotCompletionLane(asset, screenshotOK),
@@ -336,26 +369,32 @@ func dnsCompletionLane(asset *db.Asset, row db.CompletionRow) completionLane {
 	return completionLane{State: db.CompletionPending}
 }
 
-func httpCompletionLane(asset *db.Asset, row db.CompletionRow) completionLane {
+func httpCompletionLane(asset *db.Asset, row db.CompletionRow, hasDetail, hasLiveTask bool) completionLane {
 	if !isHTTPURL(asset.URL) {
 		return completionLane{State: db.CompletionSkipped, Reason: "no_url"}
 	}
-	if asset.StatusCode != nil {
+	if asset.StatusCode != nil && hasDetail {
 		return completionLane{State: db.CompletionDone}
 	}
-	if len(asset.TaskIDs) == 0 {
-		if asset.ProbeAttempts >= 3 {
-			return completionLane{State: db.CompletionPending, Reason: "probe_backoff"}
-		}
-		return completionLane{State: db.CompletionPending, Reason: "awaiting_probe"}
+	if !hasLiveTask {
+		return completionLane{State: db.CompletionSkipped, Reason: "no_task"}
 	}
 	if row.State != "" {
 		if completionRowStale(row) {
 			return completionLane{State: db.CompletionPending}
 		}
+		if row.State == db.CompletionDone && !hasDetail {
+			return completionLane{State: db.CompletionPending, Reason: "details_missing"}
+		}
 		return completionLane{State: row.State, Reason: row.LastError, Attempts: row.Attempts, LastAttemptAt: row.LastAttemptAt}
 	}
-	return completionLane{State: db.CompletionPending}
+	if asset.ProbeAttempts >= 3 {
+		return completionLane{State: db.CompletionPending, Reason: "probe_backoff"}
+	}
+	if asset.StatusCode != nil && !hasDetail {
+		return completionLane{State: db.CompletionPending, Reason: "details_missing"}
+	}
+	return completionLane{State: db.CompletionPending, Reason: "awaiting_probe"}
 }
 
 func identityCompletionLane(asset *db.Asset, row db.CompletionRow) completionLane {

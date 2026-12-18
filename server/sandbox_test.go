@@ -300,9 +300,15 @@ func TestSandboxCustomScriptToolAvoidsArgvE2BIG(t *testing.T) {
 	fake := &stubSandboxClient{
 		execFn: func(_ context.Context, _ string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
 			capturedReq = req
-			if len(req.Argv) >= 5 {
-				pPath := filepath.Join(taskDir, strings.TrimPrefix(req.Argv[3], "/workspace/"))
-				sPath := filepath.Join(taskDir, strings.TrimPrefix(req.Argv[4], "/workspace/"))
+			var staged []string
+			for _, a := range req.Argv {
+				if strings.HasPrefix(a, "/workspace/") {
+					staged = append(staged, a)
+				}
+			}
+			if len(staged) == 2 {
+				pPath := filepath.Join(taskDir, strings.TrimPrefix(staged[0], "/workspace/"))
+				sPath := filepath.Join(taskDir, strings.TrimPrefix(staged[1], "/workspace/"))
 				if raw, err := os.ReadFile(pPath); err == nil {
 					stagedParamsBytes = len(raw)
 				}
@@ -326,6 +332,9 @@ func TestSandboxCustomScriptToolAvoidsArgvE2BIG(t *testing.T) {
 	}
 	if resp.ExitCode != 0 {
 		t.Fatalf("unexpected exit code %d", resp.ExitCode)
+	}
+	if len(capturedReq.Argv) < 3 || capturedReq.Argv[0] != "python3" || capturedReq.Argv[1] != "-P" || capturedReq.Argv[2] != "-c" {
+		t.Fatalf("sandbox python argv missing -P: %v", capturedReq.Argv)
 	}
 	totalArgvBytes := 0
 	for _, a := range capturedReq.Argv {

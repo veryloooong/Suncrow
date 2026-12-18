@@ -562,6 +562,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			if agent.RunInfoFrom(ctx).TaskMode == db.TaskModeTriage {
+				return actool.Errorf("update_finding_report is unavailable in a finding-triage task: triage never modifies original findings"), nil
+			}
 			var a struct {
 				EvidenceVersion *int64          `json:"evidence_version"`
 				FindingID       json.RawMessage `json:"finding_id"`
