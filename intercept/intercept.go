@@ -950,10 +950,12 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
 // wrapper-aware Bash views are parsed once, lazily, and only when a deny or
 // ask text rule needs them.
 type matchInput struct {
-	toolName string
-	input    []byte
-	views    []string
-	viewsOK  bool
+	toolName  string
+	input     []byte
+	views     []string
+	viewsOK   bool
+	decoded   []string
+	decodedOK bool
 }
 
 func (m *matchInput) bashViews() []string {
@@ -962,6 +964,65 @@ func (m *matchInput) bashViews() []string {
 		m.viewsOK = true
 	}
 	return m.views
+}
+
+// percentDecodePasses bounds the decoding: one pass covers /%64elete, a second
+// covers /%2564elete, and a third is the practical ceiling for a double-encoded
+// path a router would still resolve.
+const percentDecodePasses = 3
+
+// decodedViews returns the input with its %XX escapes decoded, one string per
+// pass that changed something. A target's router decodes a path before it
+// matches a route, so /%64elete reaches the handler /delete is routed to; a
+// text rule reading the raw bytes cannot see that. An invalid escape is left
+// as written.
+func (m *matchInput) decodedViews() []string {
+	if !m.decodedOK {
+		m.decodedOK = true
+		s := string(m.input)
+		for range percentDecodePasses {
+			next := percentDecodeOnce(s)
+			if next == s {
+				break
+			}
+			m.decoded = append(m.decoded, next)
+			s = next
+		}
+	}
+	return m.decoded
+}
+
+func percentDecodeOnce(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, okHi := hexValue(s[i+1])
+			lo, okLo := hexValue(s[i+2])
+			if okHi && okLo {
+				b.WriteByte(hi<<4 | lo)
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func hexValue(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
 }
 
 func ruleMatches(r compiledRule, mi *matchInput) bool {
@@ -1007,6 +1068,11 @@ func ruleMatches(r compiledRule, mi *matchInput) bool {
 		return false
 	}
 	for _, view := range mi.bashViews() {
+		if textRuleMatches(r, view) {
+			return true
+		}
+	}
+	for _, view := range mi.decodedViews() {
 		if textRuleMatches(r, view) {
 			return true
 		}

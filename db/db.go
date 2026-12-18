@@ -422,6 +422,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV11(); err != nil {
 		return fmt.Errorf("seed intercept rules v11: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV12(); err != nil {
+		return fmt.Errorf("seed intercept rules v12: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -676,7 +679,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Bulk clear / wipe endpoint paths",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`,
+			pattern:  bulkClearEndpointPathPattern,
 			action:   "deny",
 			message:  "Calling bulk-clear or destroy-style endpoints is forbidden (/clear /wipe /flush /purge etc.)",
 			priority: 80,
@@ -767,7 +770,22 @@ ON CONFLICT DO NOTHING`,
 // suffix (/destroyAll was missed).
 //
 // Exported as a package const only so the seeded regex is unit-testable without a DB.
-const deleteEndpointPathPattern = `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`
+//
+// The terminator is any character that cannot continue a path segment, so
+// /delete.json, /delete;v=1 and /delete&x=1 match. The verb must be preceded by
+// a slash that is not the scheme's second slash, so a verb in the host name
+// (http://delete.example.com/) is still not a path.
+const deleteEndpointPathPattern = `(?i)(?:[^/]|^)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[^\w-]|$)`
+
+// The v1 bulk-clear path rule, in the same const form for the same reason.
+const bulkClearEndpointPathPattern = `(?i)(?:[^/]|^)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[^\w-]|$)`
+
+// The patterns these two rules were seeded with before v12, kept so the upgrade
+// can tell an untouched row from one the operator edited.
+const (
+	oldDeleteEndpointPathPattern    = `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`
+	oldBulkClearEndpointPathPattern = `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`
+)
 
 func (d *DB) seedDefaultInterceptRulesV3() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v3"); v == "done" {
@@ -1208,6 +1226,27 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		"Approval needed: this task read the target's API documentation and this call would change data through that API. A published spec is not permission to mutate it; review the endpoint and payload before approving.",
 	); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting(key, "done")
+}
+
+// seedDefaultInterceptRulesV12 widens the path terminator of the two endpoint
+// path rules in place. Both accepted only / ? # " ' or whitespace after the
+// verb, so /delete.json, /delete;v=1 and /delete&x=1 passed. A row whose pattern
+// no longer equals the old seed was edited by the operator and is left alone.
+func (d *DB) seedDefaultInterceptRulesV12() error {
+	const key = "intercept_default_rules_v12"
+	if v, _, _ := d.GetSetting(key); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] Bulk clear / wipe endpoint paths", oldBulkClearEndpointPathPattern, bulkClearEndpointPathPattern},
+		{"[built-in] Delete-style endpoint paths", oldDeleteEndpointPathPattern, deleteEndpointPathPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
 	}
 	return d.SetSetting(key, "done")
 }

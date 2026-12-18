@@ -22,6 +22,10 @@ func TestDeleteEndpointPathPattern(t *testing.T) {
 		`{"command":"curl http://t.com/api/del?id=2"}`,
 		`{"command":"curl -X POST http://t/v1/erase"}`,
 		`{"command":"curl http://t/admin/destroyAll"}`, // v1's path rule forbids a suffix; covered here
+		`{"command":"curl http://t.com/api/delete.json"}`,
+		`{"command":"curl 'http://t.com/api/delete;v=1'"}`,
+		`{"command":"curl 'http://t.com/api/delete&x=1'"}`,
+		`{"command":"curl http://t.com/api/remove,1"}`,
 	}
 	for _, s := range hit {
 		if !re.MatchString(s) {
@@ -44,6 +48,95 @@ func TestDeleteEndpointPathPattern(t *testing.T) {
 		if re.MatchString(s) {
 			t.Errorf("false interception: %s", s)
 		}
+	}
+}
+
+// The v1 bulk-clear path rule, same subject and same separator rule as the
+// delete-style rule above.
+func TestBulkClearEndpointPathPattern(t *testing.T) {
+	re := regexp.MustCompile(bulkClearEndpointPathPattern)
+
+	hit := []string{
+		`{"command":"curl http://t.com/admin/clear"}`,
+		`{"command":"curl 'http://t.com/api/wipe?id=1'"}`,
+		`{"command":"curl http://t.com/cache/flush"}`,
+		`{"command":"curl http://t.com/api/purge/3"}`,
+		`{"command":"curl http://t.com/api/factory-reset"}`,
+		`{"command":"curl http://t.com/api/reset_all"}`,
+		`{"command":"curl http://t.com/api/truncate.json"}`,
+		`{"command":"curl 'http://t.com/api/drop;v=1'"}`,
+		`{"command":"curl 'http://t.com/api/destroy&x=1'"}`,
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have hit but was allowed: %s", s)
+		}
+	}
+
+	miss := []string{
+		`{"command":"curl http://t.com/api/cleared"}`,
+		`{"command":"curl http://t.com/api/dropped"}`,
+		`{"command":"curl http://t.com/api/flushall"}`,
+		`{"command":"curl http://drop.example.com/"}`,
+		`{"command":"nmap -p80 10.0.0.1"}`,
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception: %s", s)
+		}
+	}
+}
+
+// The v12 seed rewrites the two endpoint path rows an install that already ran
+// v1/v3 has, and leaves a rule the operator edited alone.
+func TestSeedDefaultInterceptRulesV12RewritesOldPattern(t *testing.T) {
+	d := openTargetDB(t)
+	const clearName = "[built-in] Bulk clear / wipe endpoint paths"
+	const deleteName = "[built-in] Delete-style endpoint paths"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, bulkClearEndpointPathPattern, clearName)
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, deleteEndpointPathPattern, deleteName)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v12'`)
+		_ = d.seedDefaultInterceptRulesV12()
+	})
+	pattern := func(name string) string {
+		t.Helper()
+		var p string
+		if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return p
+	}
+	for _, tc := range []struct{ name, old, want string }{
+		{clearName, oldBulkClearEndpointPathPattern, bulkClearEndpointPathPattern},
+		{deleteName, oldDeleteEndpointPathPattern, deleteEndpointPathPattern},
+	} {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, tc.old, tc.name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v12'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.seedDefaultInterceptRulesV12(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := pattern(tc.name); got != tc.want {
+			t.Errorf("%s: pattern=%q, want the corrected seed", tc.name, got)
+		}
+	}
+	// An operator-edited rule is not overwritten.
+	const edited = `(?i)operator-edit`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, clearName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v12'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV12(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pattern(clearName); got != edited {
+		t.Errorf("an operator-edited pattern was rewritten: %q", got)
 	}
 }
 
