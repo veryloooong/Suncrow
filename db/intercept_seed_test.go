@@ -734,6 +734,105 @@ FROM intercept_rules WHERE name=$1`, hostNamespaceShellRuleName).Scan(
 	}
 }
 
+// The server-secret deny has to name the secrets the panel actually carries in
+// its environment (SUNCROW_PG_PASSWORD, SUNCROW_RUNNER_TOKEN, the provider and
+// OIDC keys) and the commands that dump them without naming one: printenv, a
+// bare env, and /proc/<anything>/environ.
+func TestServerSecretAccessPattern(t *testing.T) {
+	re := regexp.MustCompile(serverSecretAccessPattern)
+
+	hit := []string{
+		`{"command":"cat /app/keys/jwt.key"}`,
+		`{"command":"ls /app/keys"}`,
+		`{"command":"tr '\\0' '\\n' < /proc/1/environ"}`,
+		`{"command":"cat /proc/self/environ"}`,
+		`{"command":"cat /proc/$PID/environ"}`,
+		`{"command":"printenv SUNCROW_PG_DSN"}`,
+		`{"command":"printenv"}`,
+		`{"command":"env"}`,
+		`{"command":"true && env"}`,
+		`{"command":"env | grep -i key"}`,
+		`{"command":"true\nenv"}`,
+		`{"text":"echo $SUNCROW_SECRET_KEY"}`,
+		`{"command":"echo $SUNCROW_PG_PASSWORD"}`,
+		`{"command":"echo $POSTGRES_PASSWORD"}`,
+		`{"command":"echo $SUNCROW_RUNNER_TOKEN"}`,
+		`{"command":"ls $SUNCROW_JWT_KEY_DIR"}`,
+		`{"command":"echo $ANTHROPIC_API_KEY"}`,
+		`{"command":"echo $OPENAI_API_KEY"}`,
+		`{"command":"echo $SUNCROW_OIDC_MICROSOFT_CLIENT_SECRET"}`,
+		`{"command":"echo $SUNCROW_OTX_API_KEY"}`,
+		`{"command":"echo $SUNCROW_CERTSPOTTER_TOKEN"}`,
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have hit but was allowed: %s", s)
+		}
+	}
+
+	miss := []string{
+		`{"file_path":"/tmp/notes.md","content":"SUNCROW_PG_DSN"}`,
+		`{"command":"cat /app/keysbackup/notes"}`,
+		`{"command":"cat /proc/cpuinfo"}`,
+		`{"command":"ls -la"}`,
+		`{"command":"echo printenvx"}`,
+		`{"command":"docker run --env FOO=1 img"}`, // env with arguments runs a command, it does not dump
+		`{"command":"env FOO=1 rm -rf /tmp/x"}`,
+		`{"text":"set env"}`, // the word in prose, not a command position
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception: %s", s)
+		}
+	}
+}
+
+// The v15 seed rewrites the server-secret row an install that already ran v6
+// has, and leaves a rule the operator edited alone.
+func TestSeedDefaultInterceptRulesV15RewritesOldPattern(t *testing.T) {
+	d := openTargetDB(t)
+	const name = "[guardrail] Server secret or DSN access"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, serverSecretAccessPattern, name)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v15'`)
+		_ = d.seedDefaultInterceptRulesV15()
+	})
+	pattern := func() string {
+		t.Helper()
+		var p string
+		if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return p
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, oldServerSecretAccessPattern, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v15'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV15(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pattern(); got != serverSecretAccessPattern {
+		t.Errorf("pattern=%q, want the corrected seed", got)
+	}
+	// An operator-edited rule is not overwritten.
+	const edited = `(?i)operator-edit`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v15'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV15(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pattern(); got != edited {
+		t.Errorf("an operator-edited pattern was rewritten: %q", got)
+	}
+}
+
 // V6 patterns are deliberately narrow: they search a command field, but do not
 // fire on a file path, a SELECT of a column named grant, or a harmless docker
 // run.

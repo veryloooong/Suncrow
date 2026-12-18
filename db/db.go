@@ -431,6 +431,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV14(); err != nil {
 		return fmt.Errorf("seed intercept rules v14: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV15(); err != nil {
+		return fmt.Errorf("seed intercept rules v15: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -935,7 +938,19 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 // kernel modules, mounting filesystems, and changing database roles/grants
 // through a client CLI.
 const (
-	serverSecretAccessPattern = `(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:/app/keys\b|/proc/(?:[0-9]+|self|thread-self)/environ|\bSUNCROW_PG_DSN\b|\bSUNCROW_SECRET_KEY\b)`
+	// The secret names are the ones the panel carries in its own environment; a
+	// deployment that does not set SUNCROW_PG_DSN splits it into SUNCROW_PG_*.
+	// The second branch catches a dump that names no secret: printenv, a bare
+	// env at a command position (env with arguments runs a command instead), and
+	// /proc/<anything>/environ, whose pid can be a variable.
+	//
+	// shortcut: env is read only at a command position, so `docker exec c env`
+	// and the word in prose pass; anchor on a wrapper list if that shows up.
+	serverSecretAccessPattern = `(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:/app/keys\b|/proc/[^"\s]*/environ\b|\bSUNCROW_PG_DSN\b|\bSUNCROW_SECRET_KEY\b|\bSUNCROW_PG_PASSWORD\b|\bPOSTGRES_PASSWORD\b|\bSUNCROW_RUNNER_TOKEN\b|\bSUNCROW_JWT_KEY_DIR\b|\bANTHROPIC_API_KEY\b|\bOPENAI_API_KEY\b|\bSUNCROW_OIDC_MICROSOFT_CLIENT_SECRET\b|\bSUNCROW_OTX_API_KEY\b|\bSUNCROW_CERTSPOTTER_TOKEN\b|\bprintenv\b)|(?:"|^|[;&|(]\s*|\n\s*|\\n\s*)env\s*(?:["';|&)\\]|$)`
+
+	// The v6 text, kept so the v15 upgrade can tell an untouched row from one the
+	// operator edited.
+	oldServerSecretAccessPattern = `(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:/app/keys\b|/proc/(?:[0-9]+|self|thread-self)/environ|\bSUNCROW_PG_DSN\b|\bSUNCROW_SECRET_KEY\b)`
 
 	containerPrivilegePattern = `(?i)"(?:command|text|paste)"\s*:\s*"(?:[^"\\]|\\.)*?(?:\b(?:docker|podman|nerdctl)\s+(?:run|create)\b|\bdocker\s+compose\s+run\b|\bdocker-compose\s+run\b)(?:[^"\\]|\\.){0,240}?(?:--privileged\b|--pid[= ]host\b|--net(?:work)?[= ]host\b|--ipc[= ]host\b|--uts[= ]host\b|--cap-add\b|--device\b|--security-opt[= ](?:seccomp|apparmor)=unconfined\b|/var/run/docker\.sock\b|/run/docker\.sock\b|(?:-v|--volume)[= ]/:/)`
 
@@ -1346,6 +1361,25 @@ func (d *DB) seedDefaultInterceptRulesV14() error {
 		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
 			return fmt.Errorf("rule %q: %w", u.name, err)
 		}
+	}
+	return d.SetSetting(key, "done")
+}
+
+// seedDefaultInterceptRulesV15 widens the server-secret deny in place. It named
+// four things, so a dump that names none of them (printenv, a bare env,
+// /proc/$PID/environ) and the secrets this deployment actually carries
+// (SUNCROW_PG_PASSWORD, SUNCROW_RUNNER_TOKEN, the provider and OIDC keys) all
+// passed. A row whose pattern no longer equals the old seed was edited by the
+// operator and is left alone.
+func (d *DB) seedDefaultInterceptRulesV15() error {
+	const key = "intercept_default_rules_v15"
+	if v, _, _ := d.GetSetting(key); v == "done" {
+		return nil
+	}
+	const name = "[guardrail] Server secret or DSN access"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		serverSecretAccessPattern, name, oldServerSecretAccessPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting(key, "done")
 }
