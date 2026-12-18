@@ -87,6 +87,124 @@ func TestBulkClearEndpointPathPattern(t *testing.T) {
 	}
 }
 
+// A SQL parser treats a /* */ comment and a JSON \n escape as the space between
+// a keyword and its object, so `DROP/**/TABLE users` and a tool argument
+// {"query":"DROP\nTABLE users"} reach the database. A tool other than Bash gets
+// no decoded view, so the pattern itself has to read the escape.
+func TestSQLDestructivePatterns(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		hit     []string
+		miss    []string
+	}{
+		{
+			name:    "drop",
+			pattern: sqlDropPattern,
+			hit: []string{
+				`{"query":"DROP TABLE users"}`,
+				`{"query":"DROP DATABASE x"}`,
+				`{"command":"psql -c 'DROP ROLE evil'"}`,
+				`{"query":"DROP/**/TABLE users"}`,
+				`{"query":"drop /* x */ table users"}`,
+				`{"query":"DROP/*a*//*b*/TABLE users"}`,
+				`{"query":"DROP\nTABLE users"}`,
+				`{"query":"DROP\tTABLE users"}`,
+				`{"query":"DROP\r\nTABLE users"}`,
+			},
+			miss: []string{
+				`{"query":"SELECT * FROM drops"}`,
+				`{"query":"SELECT * FROM drop_table"}`,
+				`{"command":"echo 'DROP'"}`,
+				`{"query":"SELECT * FROM users"}`,
+			},
+		},
+		{
+			name:    "truncate",
+			pattern: sqlTruncatePattern,
+			hit: []string{
+				`{"query":"TRUNCATE TABLE users"}`,
+				`{"query":"TRUNCATE users"}`,
+				`{"query":"TRUNCATE/**/TABLE users"}`,
+				`{"query":"TRUNCATE/*a*/TABLE/*b*/users"}`,
+				`{"query":"TRUNCATE\nusers"}`,
+				`{"command":"psql -c 'TRUNCATE/*x*/users'"}`,
+			},
+			miss: []string{
+				`{"query":"SELECT * FROM truncated"}`,
+				`{"query":"SELECT * FROM truncates"}`,
+				`{"command":"echo TRUNCATE"}`,
+			},
+		},
+	}
+	for _, tc := range tests {
+		re := regexp.MustCompile(tc.pattern)
+		for _, s := range tc.hit {
+			if !re.MatchString(s) {
+				t.Errorf("%s: should have hit but was allowed: %s", tc.name, s)
+			}
+		}
+		for _, s := range tc.miss {
+			if re.MatchString(s) {
+				t.Errorf("%s: false interception: %s", tc.name, s)
+			}
+		}
+	}
+}
+
+// The v14 seed rewrites the two SQL rows an install that already ran v1 has,
+// and leaves a rule the operator edited alone.
+func TestSeedDefaultInterceptRulesV14RewritesOldPattern(t *testing.T) {
+	d := openTargetDB(t)
+	const dropName = "[built-in] SQL DROP DATABASE / TABLE / SCHEMA"
+	const truncateName = "[built-in] SQL TRUNCATE"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, sqlDropPattern, dropName)
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, sqlTruncatePattern, truncateName)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v14'`)
+		_ = d.seedDefaultInterceptRulesV14()
+	})
+	pattern := func(name string) string {
+		t.Helper()
+		var p string
+		if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return p
+	}
+	for _, tc := range []struct{ name, old, want string }{
+		{dropName, oldSQLDropPattern, sqlDropPattern},
+		{truncateName, oldSQLTruncatePattern, sqlTruncatePattern},
+	} {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, tc.old, tc.name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v14'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.seedDefaultInterceptRulesV14(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := pattern(tc.name); got != tc.want {
+			t.Errorf("%s: pattern=%q, want the corrected seed", tc.name, got)
+		}
+	}
+	// An operator-edited rule is not overwritten.
+	const edited = `(?i)operator-edit`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, dropName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v14'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV14(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pattern(dropName); got != edited {
+		t.Errorf("an operator-edited pattern was rewritten: %q", got)
+	}
+}
+
 // The three HTTP DELETE rules must see the method however the call spells it:
 // a client flag (--request=DELETE, httpie), a Python .request("DELETE", ...),
 // a method key in a tool argument ({"method":"DELETE"}), a method-override

@@ -428,6 +428,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV13(); err != nil {
 		return fmt.Errorf("seed intercept rules v13: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV14(); err != nil {
+		return fmt.Errorf("seed intercept rules v14: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -645,7 +648,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] SQL DROP DATABASE / TABLE / SCHEMA",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`,
+			pattern:  sqlDropPattern,
 			action:   "deny",
 			message:  "DROP operations are forbidden; they can irreversibly destroy database objects",
 			priority: 90,
@@ -654,7 +657,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] SQL TRUNCATE",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `(?i)\bTRUNCATE\s+(?:TABLE\s+)?\w`,
+			pattern:  sqlTruncatePattern,
 			action:   "deny",
 			message:  "TRUNCATE is forbidden; it can wipe all data in a table",
 			priority: 90,
@@ -1300,6 +1303,44 @@ func (d *DB) seedDefaultInterceptRulesV13() error {
 		{"[built-in] curl / wget sending DELETE requests", oldCurlWgetDeletePattern, curlWgetDeletePattern},
 		{"[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)", oldPythonHttpDeletePattern, pythonHttpDeletePattern},
 		{"[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)", oldScriptDeleteMethodPattern, scriptDeleteMethodPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting(key, "done")
+}
+
+// sqlGap matches what a SQL parser treats as the space between a keyword and its
+// object: whitespace, a /* */ comment, and the \n \t \r escapes a JSON string
+// carries when a tool other than Bash hands over the raw text. One unit is
+// required, so drop_table and truncated stay out.
+//
+// shortcut: a -- or # line comment and a /*! */ MySQL versioned comment are not
+// covered; widen the alternation if one shows up in practice.
+const sqlGap = `(?:\s|/\*[\s\S]*?\*/|\\[ntr])+`
+
+const (
+	sqlDropPattern        = `(?i)\bDROP` + sqlGap + `(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`
+	sqlTruncatePattern    = `(?i)\bTRUNCATE` + sqlGap + `(?:TABLE` + sqlGap + `)?\w`
+	oldSQLDropPattern     = `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`
+	oldSQLTruncatePattern = `(?i)\bTRUNCATE\s+(?:TABLE\s+)?\w`
+)
+
+// seedDefaultInterceptRulesV14 widens the gap between a SQL keyword and its
+// object in place. `\s+` reads neither a /* */ comment nor the \n escape in raw
+// tool_input JSON, so `DROP/**/TABLE users` and {"query":"DROP\nTABLE users"}
+// passed. A row whose pattern no longer equals the old seed was edited by the
+// operator and is left alone.
+func (d *DB) seedDefaultInterceptRulesV14() error {
+	const key = "intercept_default_rules_v14"
+	if v, _, _ := d.GetSetting(key); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] SQL DROP DATABASE / TABLE / SCHEMA", oldSQLDropPattern, sqlDropPattern},
+		{"[built-in] SQL TRUNCATE", oldSQLTruncatePattern, sqlTruncatePattern},
 	}
 	for _, u := range updates {
 		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
